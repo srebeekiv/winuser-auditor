@@ -1,0 +1,47 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Установка MinGW-w64
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y g++-mingw-w64-i686 g++-mingw-w64-x86-64
+
+      - name: Сборка (x86 и x64)
+        run: make all
+
+      - name: Проверка зависимостей (только системные DLL)
+        run: |
+          for f in build/*.exe; do
+            echo "== $f"
+            if [ "$f" = "build/winuser-auditor-x64.exe" ]; then OD=x86_64-w64-mingw32-objdump; else OD=i686-w64-mingw32-objdump; fi
+            $OD -p "$f" | grep "DLL Name" | sort -u
+            if $OD -p "$f" | grep -qiE "libgcc|libstdc|libwinpthread"; then
+              echo "::error::Найдена зависимость от runtime-DLL MinGW"; exit 1
+            fi
+          done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: winuser-auditor
+          path: build/*.exe
+
+      - name: Публикация релиза (по тегу v*)
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release create "${{ github.ref_name }}" build/*.exe --title "${{ github.ref_name }}" --generate-notes
