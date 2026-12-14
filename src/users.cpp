@@ -2,6 +2,7 @@
 #include <lm.h>
 #include <wtsapi32.h>
 #include <cstdio>
+#include "lang.h"
 
 static ULONGLONG UnixToFileTime(DWORD secs) {
     if (secs == 0) return 0;
@@ -30,9 +31,7 @@ bool LoadUsers(std::vector<UserInfo>& out, std::wstring& err) {
         st = NetUserEnum(nullptr, 3, FILTER_NORMAL_ACCOUNT, &buf, MAX_PREFERRED_LENGTH,
                          &read, &total, &resume);
         if (st != NERR_Success && st != ERROR_MORE_DATA) {
-            wchar_t m[64];
-            swprintf(m, 64, L"NetUserEnum: ошибка %lu", (unsigned long)st);
-            err = m;
+            err = Fmt(S_ERR_ENUM, (unsigned long)st);
             if (buf) NetApiBufferFree(buf);
             return false;
         }
@@ -103,34 +102,41 @@ std::wstring FormatFileTime(ULONGLONG ft) {
     SYSTEMTIME utc, loc;
     if (!FileTimeToSystemTime(&f, &utc)) return L"";
     if (!SystemTimeToTzSpecificLocalTime(nullptr, &utc, &loc)) loc = utc;
-    wchar_t b[40];
-    swprintf(b, 40, L"%02u.%02u.%04u %02u:%02u:%02u", loc.wDay, loc.wMonth, loc.wYear,
-             loc.wHour, loc.wMinute, loc.wSecond);
-    return b;
+    // Формат даты/времени — по региональным настройкам пользователя
+    wchar_t d[64] = L"", t[64] = L"";
+    GetDateFormatW(LOCALE_USER_DEFAULT, DATE_SHORTDATE, &loc, nullptr, d, 64);
+    GetTimeFormatW(LOCALE_USER_DEFAULT, 0, &loc, nullptr, t, 64);
+    return std::wstring(d) + L" " + t;
 }
 
 std::wstring FormatDuration(ULONGLONG s) {
-    wchar_t b[48];
-    if (s < 60) return L"< 1 мин";
+    wchar_t b[64];
+    if (s < 60) { swprintf(b, 64, Tr(S_DUR_SEC), (unsigned long long)s); return b; }
     ULONGLONG m = s / 60, h = m / 60, d = h / 24;
-    if (d > 0) swprintf(b, 48, L"%llu д %llu ч", d, h % 24);
-    else if (h > 0) swprintf(b, 48, L"%llu ч %llu мин", h, m % 60);
-    else swprintf(b, 48, L"%llu мин", m);
+    if (d > 0) swprintf(b, 64, Tr(S_DUR_DH), (unsigned long long)d, (unsigned long long)(h % 24));
+    else if (h > 0) swprintf(b, 64, Tr(S_DUR_HM), (unsigned long long)h, (unsigned long long)(m % 60));
+    else swprintf(b, 64, Tr(S_DUR_MIN), (unsigned long long)m);
     return b;
 }
 
 std::wstring SessionStateName(DWORD st) {
     switch (st) {
-    case WTSActive: return L"Активна";
-    case WTSConnected: return L"Подключена";
-    case WTSConnectQuery: return L"Подключается";
-    case WTSShadow: return L"Теневая";
-    case WTSDisconnected: return L"Отключена";
-    case WTSIdle: return L"Простой";
-    case WTSListen: return L"Ожидание";
-    case WTSReset: return L"Сброс";
-    case WTSDown: return L"Отказ";
-    case WTSInit: return L"Инициализация";
+    case WTSActive: return Tr(S_SES_ACTIVE);
+    case WTSConnected: return Tr(S_SES_CONNECTED);
+    case WTSConnectQuery: return Tr(S_SES_CONNECTQUERY);
+    case WTSShadow: return Tr(S_SES_SHADOW);
+    case WTSDisconnected: return Tr(S_SES_DISCONNECTED);
+    case WTSIdle: return Tr(S_SES_IDLE);
+    case WTSListen: return Tr(S_SES_LISTEN);
+    case WTSReset: return Tr(S_SES_RESET);
+    case WTSDown: return Tr(S_SES_DOWN);
+    case WTSInit: return Tr(S_SES_INIT);
     }
-    return L"?";
+    return Tr(S_SES_UNKNOWN);
+}
+
+std::wstring AccountStateText(DWORD f) {
+    std::wstring s = (f & UF_ACCOUNTDISABLE) ? Tr(S_ACCT_DISABLED) : Tr(S_ACCT_ENABLED);
+    if (f & UF_LOCKOUT) s += std::wstring(L", ") + Tr(S_ACCT_LOCKED);
+    return s;
 }

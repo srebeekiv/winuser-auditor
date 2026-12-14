@@ -34,3 +34,4 @@ void LoadSessions(std::vector<SessionInfo>& out);
 std::wstring FormatFileTime(ULONGLONG ft);      // локальное время "дд.мм.гггг чч:мм:сс"
 std::wstring FormatDuration(ULONGLONG secs);    // "5 мин", "2 ч 10 мин", "1 д 3 ч"
 std::wstring SessionStateName(DWORD state);
+std::wstring AccountStateText(DWORD flags);

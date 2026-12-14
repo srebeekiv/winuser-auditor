@@ -21,6 +21,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y g++-mingw-w64-i686 g++-mingw-w64-x86-64
 
+      - name: Тесты разбора событий
+        run: make test
+
       - name: Сборка (x86 и x64)
         run: make all
 
