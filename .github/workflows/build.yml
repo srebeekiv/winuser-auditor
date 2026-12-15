@@ -71,6 +71,58 @@ jobs:
           sys.exit(rc)
           PY
 
+      - name: Проверка иконки в exe (RT_GROUP_ICON + размеры)
+        run: |
+          python3 - <<'PY'
+          import glob, struct, sys
+          # обход IMAGE_RESOURCE_DIRECTORY: тип -> id -> язык -> данные
+          def resources(d):
+              nt = struct.unpack_from('<I', d, 0x3C)[0]
+              nsec, = struct.unpack_from('<H', d, nt + 6)
+              sopt, = struct.unpack_from('<H', d, nt + 20)
+              secs = []
+              for i in range(nsec):
+                  o = nt + 24 + sopt + 40 * i
+                  nm = d[o:o+8].rstrip(b'\0').decode()
+                  vsz, va, rsz, raw = struct.unpack_from('<IIII', d, o + 8)
+                  secs.append((nm, va, max(vsz, rsz), raw))
+              base = next((s[3] for s in secs if s[0] == '.rsrc'), None)
+              if base is None:
+                  return None
+              def ents(off):
+                  named, ident = struct.unpack_from('<HH', d, off + 12)
+                  return [struct.unpack_from('<II', d, off + 16 + 8 * i) for i in range(named + ident)]
+              out = {}
+              for tid, tsub in ents(base):
+                  if not (tsub & 0x80000000):
+                      continue
+                  for eid, esub in ents(base + (tsub & 0x7FFFFFFF)):
+                      if not (esub & 0x80000000):
+                          continue
+                      for lang, dsub in ents(base + (esub & 0x7FFFFFFF)):
+                          if dsub & 0x80000000:
+                              continue
+                          rva, size = struct.unpack_from('<II', d, base + dsub)
+                          out.setdefault(tid, []).append((eid, lang, size))
+              return out
+          TYPES = {3: 'RT_ICON', 14: 'RT_GROUP_ICON', 16: 'RT_VERSION', 24: 'RT_MANIFEST'}
+          rc = 0
+          for f in sorted(glob.glob('build/*.exe')):
+              res = resources(open(f, 'rb').read())
+              if res is None:
+                  print('::error::%s: секция .rsrc отсутствует' % f); rc = 1; continue
+              for tid, items in sorted(res.items()):
+                  print('%s: %-14s %d шт.' % (f.split('/')[-1], TYPES.get(tid, 'type_%d' % tid), len(items)))
+              icons = res.get(3, [])
+              groups = res.get(14, [])
+              if len(groups) < 1:
+                  print('::error::в exe нет RT_GROUP_ICON — иконка не вшита (IDI_APPICON в src/app.rc)'); rc = 1
+              if len(icons) < 4:
+                  print('::error::в exe только %d изображений иконки — нужны размеры 16/32/48/256 '
+                        'для Vista, taskbar и Alt+Tab' % len(icons)); rc = 1
+          sys.exit(rc)
+          PY
+
       - uses: actions/upload-artifact@v4
         with:
           name: winuser-auditor

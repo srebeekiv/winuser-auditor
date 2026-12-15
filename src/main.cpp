@@ -12,6 +12,7 @@
 #include "detail.h"
 #include "events.h"
 #include "created.h"
+#include "res.h"
 
 #define WM_APP_CREATED (WM_APP + 5)
 
@@ -29,6 +30,15 @@ struct Row {
 };
 
 HFONT g_font = nullptr;
+
+HICON AppIcon(BOOL small) {
+    int cx = GetSystemMetrics(small ? SM_CXSMICON : SM_CXICON);
+    HINSTANCE hi = GetModuleHandleW(nullptr);
+    HICON ic = (HICON)LoadImageW(hi, MAKEINTRESOURCEW(IDI_APPICON), IMAGE_ICON, cx, cx, LR_SHARED | LR_DEFAULTCOLOR);
+    if (!ic) ic = LoadIconW(hi, MAKEINTRESOURCEW(IDI_APPICON));          // 32x32 из группы
+    if (!ic) ic = (HICON)LoadImageW(nullptr, IDI_APPLICATION, IMAGE_ICON, cx, cx, LR_SHARED | LR_DEFAULTCOLOR);
+    return ic;
+}
 static HWND g_wnd, g_list, g_status;
 static std::vector<Row> g_rows;
 static int g_sortCol = C_NAME;
@@ -384,7 +394,8 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE, LPSTR, int show) {
     wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
     wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
     wc.lpszClassName = L"WinUserAuditorWnd";
-    wc.hIcon = LoadIcon(nullptr, IDI_APPLICATION);
+    wc.hIcon = AppIcon(FALSE);
+    wc.hIconSm = AppIcon(TRUE);
     RegisterClassExW(&wc);
 
     HMENU mb = CreateMenu(), mf = CreatePopupMenu(), mu = CreatePopupMenu(), mh = CreatePopupMenu();

@@ -432,7 +432,8 @@ void OpenUserDetail(HWND owner, const UserInfo& user, const std::wstring& sessio
         wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
         wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
         wc.lpszClassName = kClass;
-        wc.hIcon = LoadIcon(nullptr, IDI_APPLICATION);
+        wc.hIcon = AppIcon(FALSE);
+    wc.hIconSm = AppIcon(TRUE);
         RegisterClassExW(&wc);
         reg = true;
     }
