@@ -1,4 +1,5 @@
 #include "users.h"
+#include "created.h"
 #include <lm.h>
 #include <wtsapi32.h>
 #include <cstdio>
@@ -47,6 +48,11 @@ bool LoadUsers(std::vector<UserInfo>& out, std::wstring& err) {
             u.passwordAgeSec = p[i].usri3_password_age;
             u.numLogons = p[i].usri3_num_logons;
             u.badPwCount = p[i].usri3_bad_pw_count;
+            std::wstring dom;
+            if (AccountSid(u.name, u.sid, dom)) {        // резервный источник даты — папка профиля
+                u.createdFt = ProfileCreated(u.sid);
+                u.createdSrc = u.createdFt ? CS_PROFILE : CS_NONE;
+            }
             LoadGroups(u);
             out.push_back(u);
         }

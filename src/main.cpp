@@ -11,17 +11,21 @@
 #include "users.h"
 #include "detail.h"
 #include "events.h"
+#include "created.h"
 
-enum Col { C_NAME, C_FULL, C_ACCT, C_SESSION, C_LOGON, C_IDLE, C_LASTLOGON, C_GROUPS, C_COMMENT, C_COUNT };
-static const StrId kColIds[C_COUNT] = {S_COL_NAME, S_COL_FULL, S_COL_ACCT, S_COL_SESSION, S_COL_LOGON,
-                                       S_COL_IDLE, S_COL_LASTLOGON, S_COL_GROUPS, S_COL_COMMENT};
-static const int kColWidths[C_COUNT] = {130, 140, 110, 90, 140, 90, 140, 220, 200};
+#define WM_APP_CREATED (WM_APP + 5)
+
+enum Col { C_NAME, C_FULL, C_ACCT, C_CREATED, C_SESSION, C_LOGON, C_IDLE, C_LASTLOGON, C_GROUPS, C_COMMENT, C_COUNT };
+static const int kColVersion = 2;   // меняем при изменении состава колонок: сбрасывает сохранённые cw*/co*
+static const StrId kColIds[C_COUNT] = {S_COL_NAME, S_COL_FULL, S_COL_ACCT, S_COL_CREATED, S_COL_SESSION,
+                                       S_COL_LOGON, S_COL_IDLE, S_COL_LASTLOGON, S_COL_GROUPS, S_COL_COMMENT};
+static const int kColWidths[C_COUNT] = {130, 140, 110, 140, 90, 140, 90, 140, 220, 200};
 
 struct Row {
     UserInfo u;
     std::wstring cell[C_COUNT];
     std::wstring sessionLine;
-    ULONGLONG logonKey = 0, idleKey = 0, lastKey = 0;
+    ULONGLONG logonKey = 0, idleKey = 0, lastKey = 0, createdKey = 0;
 };
 
 HFONT g_font = nullptr;
@@ -74,6 +78,11 @@ static void BuildRows() {
             }
             r.sessionLine = Fmt(S_SES_LINE, r.cell[C_SESSION].c_str(), r.cell[C_LOGON].c_str(), idleText.c_str());
         }
+        r.createdKey = u.createdFt;
+        // «≈» — дата получена из времени создания профиля, точное значение даст журнал
+        r.cell[C_CREATED] = u.createdFt
+            ? std::wstring(u.createdSrc == CS_PROFILE ? L"≈ " : L"") + FormatFileTime(u.createdFt)
+            : std::wstring(Tr(S_DASH));
         r.lastKey = u.lastLogonFt;
         r.cell[C_LASTLOGON] = u.lastLogonFt ? FormatFileTime(u.lastLogonFt) : std::wstring(Tr(S_NEVER));
         std::vector<std::wstring> g = u.groups;
@@ -94,9 +103,82 @@ static int CALLBACK CmpRows(LPARAM a, LPARAM b, LPARAM) {
     case C_LOGON:     r = Cmp64(x.logonKey, y.logonKey); break;
     case C_IDLE:      r = Cmp64(x.idleKey, y.idleKey); break;
     case C_LASTLOGON: r = Cmp64(x.lastKey, y.lastKey); break;
+    case C_CREATED:   r = Cmp64(x.createdKey, y.createdKey); break;
     default:          r = _wcsicmp(x.cell[g_sortCol].c_str(), y.cell[g_sortCol].c_str());
     }
     return g_sortAsc ? r : -r;
+}
+
+// ---------- дата создания: событие 4720 читается в рабочем потоке, чтобы не вешать интерфейс ----------
+struct CreatedCtx {
+    volatile LONG refs = 2;   // окно + поток
+    volatile LONG cancel = 0;
+    HWND hwnd = nullptr;
+    int serial = 0;
+    std::vector<AccountKey> wants;   // name уже в нижнем регистре
+    CreatedFromLog res;
+};
+static void ReleaseCreated(CreatedCtx* c) { if (InterlockedDecrement(&c->refs) == 0) delete c; }
+static CreatedCtx* g_cc = nullptr;
+static int g_ccSerial = 0;
+
+static DWORD WINAPI CreatedWorker(LPVOID p) {
+    CreatedCtx* c = reinterpret_cast<CreatedCtx*>(p);
+    LoadCreatedFromLog(c->wants, &c->cancel, c->res);
+    if (!c->cancel) PostMessageW(c->hwnd, WM_APP_CREATED, (WPARAM)c->serial, 0);
+    ReleaseCreated(c);
+    return 0;
+}
+
+static void StartCreatedScan() {
+    if (g_cc) { InterlockedExchange(&g_cc->cancel, 1); ReleaseCreated(g_cc); g_cc = nullptr; }
+    CreatedCtx* c = new CreatedCtx;
+    for (size_t i = 0; i < g_rows.size(); ++i) {
+        AccountKey k;
+        k.sid = g_rows[i].u.sid;
+        k.name = g_rows[i].u.name;
+        CharLowerBuffW(&k.name[0], (DWORD)k.name.size());
+        if (!k.sid.empty() || !k.name.empty()) c->wants.push_back(k);
+    }
+    c->hwnd = g_wnd;
+    c->serial = ++g_ccSerial;
+    g_cc = c;
+    HANDLE th = CreateThread(nullptr, 0, CreatedWorker, c, 0, nullptr);
+    if (th) CloseHandle(th);
+    else { ReleaseCreated(g_cc); g_cc = nullptr; }
+}
+
+static void ApplyCreated() {
+    if (!g_cc) return;
+    bool any = false;
+    for (size_t i = 0; i < g_rows.size(); ++i) {
+        Row& r = g_rows[i];
+        ULONGLONG ft = g_cc->res.Lookup(r.u.sid, r.u.name);
+        if (!ft || ft == r.u.createdFt) continue;
+        r.u.createdFt = ft;
+        r.u.createdSrc = CS_EVENT;
+        r.cell[C_CREATED] = FormatFileTime(ft);
+        r.createdKey = ft;
+        any = true;
+    }
+    if (!any) return;
+    SendMessageW(g_list, WM_SETREDRAW, FALSE, 0);
+    int n = (int)SendMessageW(g_list, LVM_GETITEMCOUNT, 0, 0);
+    for (int i = 0; i < n; ++i) {          // порядок в списке мог измениться сортировкой — идём через lParam
+        LVITEMW it = {};
+        it.mask = LVIF_PARAM;
+        it.iItem = i;
+        if (!SendMessageW(g_list, LVM_GETITEMW, 0, (LPARAM)&it)) continue;
+        size_t ri = (size_t)it.lParam;
+        if (ri >= g_rows.size()) continue;
+        LVITEMW s = {};
+        s.iSubItem = C_CREATED;
+        s.pszText = const_cast<wchar_t*>(g_rows[ri].cell[C_CREATED].c_str());
+        SendMessageW(g_list, LVM_SETITEMTEXTW, (WPARAM)i, (LPARAM)&s);
+    }
+    if (g_sortCol == C_CREATED) ListView_SortItems(g_list, CmpRows, 0);
+    SendMessageW(g_list, WM_SETREDRAW, TRUE, 0);
+    InvalidateRect(g_list, nullptr, TRUE);
 }
 
 static void Populate() {
@@ -132,6 +214,7 @@ static void Refresh() {
     std::wstring now = FormatFileTime(((ULONGLONG)ft.dwHighDateTime << 32) | ft.dwLowDateTime);
     SetWindowTextW(g_status, Fmt(S_STATUS_MAIN, (unsigned)g_rows.size(), online, now.c_str()).c_str());
     SetCursor(LoadCursor(nullptr, IDC_ARROW));
+    StartCreatedScan();
 }
 
 // ---------- настройки «на лету» ----------
@@ -144,6 +227,7 @@ static void SaveMain() {
     b.Add(L"w", wp.rcNormalPosition.right - wp.rcNormalPosition.left);
     b.Add(L"h", wp.rcNormalPosition.bottom - wp.rcNormalPosition.top);
     b.Add(L"max", (wp.showCmd == SW_SHOWMAXIMIZED || (wp.flags & WPF_RESTORETOMAXIMIZED)) ? 1 : 0);
+    b.Add(L"ver", kColVersion);
     b.Add(L"sortcol", g_sortCol);
     b.Add(L"sortasc", g_sortAsc ? 1 : 0);
     int order[C_COUNT];
@@ -160,6 +244,7 @@ static void SaveMain() {
 static void ScheduleSave() { SetTimer(g_wnd, TIMER_SAVE, 400, nullptr); }
 
 static void LoadColumnState() {
+    if (IniGetInt(kSec, L"ver", 1) < kColVersion) return;   // состав колонок изменился — сбрасываем вид
     for (int c = 0; c < C_COUNT; ++c) {
         wchar_t k[16];
         swprintf(k, 16, L"cw%d", c);
@@ -274,9 +359,13 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         case IDM_ABOUT: MessageBoxW(h, Tr(S_ABOUT_TEXT), Tr(S_MENU_ABOUT), MB_ICONINFORMATION); break;
         }
         return 0;
+    case WM_APP_CREATED:
+        if (g_cc && (int)wp == g_cc->serial) { ApplyCreated(); ReleaseCreated(g_cc); g_cc = nullptr; }
+        return 0;
     case WM_DESTROY:
         KillTimer(h, TIMER_SAVE);
         SaveMain();
+        if (g_cc) { InterlockedExchange(&g_cc->cancel, 1); ReleaseCreated(g_cc); g_cc = nullptr; }
         PostQuitMessage(0);
         return 0;
     }

@@ -11,6 +11,9 @@ struct UserInfo {
     std::vector<std::wstring> groups;
     DWORD flags = 0;           // UF_*
     DWORD rid = 0;
+    std::wstring sid;          // SID учётки: держим для журнала и профиля
+    ULONGLONG createdFt = 0;   // дата создания учётки, FILETIME (UTC), 0 = неизвестна
+    int createdSrc = 0;        // CreatedSrc из created.h: 1 = событие 4720, 2 = папка профиля
     ULONGLONG lastLogonFt = 0; // FILETIME (UTC), 0 = никогда
     DWORD passwordAgeSec = 0;
     DWORD numLogons = 0;

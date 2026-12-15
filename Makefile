@@ -1,8 +1,10 @@
 # Сборка кросс-компилятором MinGW-w64 (Ubuntu): make x86 / make x64 / make all / make test
 FLAGS   = -std=c++14 -Os -Wall -DUNICODE -D_UNICODE -DWINVER=0x0600 -D_WIN32_WINNT=0x0600
-LDFLAGS = -mwindows -static -static-libgcc -static-libstdc++ -s
+# версии в заголовке PE фиксируем на 6.0 — иначе Vista/Server 2008 отказываются грузить exe
+VISTA   = -Wl,--major-os-version,6 -Wl,--minor-os-version,0 -Wl,--major-subsystem-version,6 -Wl,--minor-subsystem-version,0
+LDFLAGS = -mwindows -static -static-libgcc -static-libstdc++ -s $(VISTA)
 LIBS    = -lnetapi32 -lwtsapi32 -lwevtapi -lcomctl32 -lgdi32 -luser32 -ladvapi32
-SRC     = src/main.cpp src/users.cpp src/lang.cpp src/settings.cpp src/events.cpp src/detail.cpp
+SRC     = src/main.cpp src/users.cpp src/lang.cpp src/settings.cpp src/events.cpp src/detail.cpp src/created.cpp
 
 all: x86 x64
 

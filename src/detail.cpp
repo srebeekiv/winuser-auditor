@@ -7,6 +7,7 @@
 #include "common.h"
 #include "detail.h"
 #include "events.h"
+#include "created.h"
 
 #define WM_APP_DONE     (WM_APP + 1)
 #define WM_APP_PROGRESS (WM_APP + 2)
@@ -283,11 +284,15 @@ static std::wstring BuildInfo(const UserInfo& u, const std::wstring& sessionLine
     if (!u.fullName.empty()) t += L"  (" + u.fullName + L")";
     t += L"\r\n" + std::wstring(Tr(S_INF_STATE)) + L": " + AccountStateText(u.flags) + L"     " +
          Tr(S_INF_LASTLOGON) + L": " + (u.lastLogonFt ? FormatFileTime(u.lastLogonFt) : std::wstring(Tr(S_NEVER)));
+    std::wstring cr = u.createdFt ? FormatFileTime(u.createdFt) : std::wstring(Tr(S_CR_UNKNOWN));
+    if (u.createdFt && u.createdSrc != CS_NONE)
+        cr += std::wstring(L" (") + Tr(u.createdSrc == CS_EVENT ? S_CR_EVENT : S_CR_PROFILE) + L")";
+    t += L"\r\n" + std::wstring(Tr(S_INF_CREATED)) + L": " + cr;
     std::wstring g;
     for (size_t i = 0; i < u.groups.size(); ++i) { if (i) g += L", "; g += u.groups[i]; }
     t += L"\r\n" + std::wstring(Tr(S_INF_GROUPS)) + L": " + (g.empty() ? std::wstring(Tr(S_DASH)) : g);
     t += L"\r\n" + std::wstring(Tr(S_INF_SESSION)) + L": " + sessionLine;
-    lines = 4;
+    lines = 5;
     if (!u.comment.empty()) { t += L"\r\n" + std::wstring(Tr(S_INF_COMMENT)) + L": " + u.comment; ++lines; }
     return t;
 }

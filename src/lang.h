@@ -8,6 +8,7 @@
   X(COL_NAME, L"Пользователь") \
   X(COL_FULL, L"Полное имя") \
   X(COL_ACCT, L"Учётная запись") \
+  X(COL_CREATED, L"Создана") \
   X(COL_SESSION, L"Сессия") \
   X(COL_LOGON, L"Вход (текущий)") \
   X(COL_IDLE, L"Простой") \
@@ -57,6 +58,10 @@
   X(DET_ENABLE_AUDIT, L"Включить аудит входа…") \
   X(INF_STATE, L"Учётная запись") \
   X(INF_LASTLOGON, L"Последний вход") \
+  X(INF_CREATED, L"Создана") \
+  X(CR_UNKNOWN, L"неизвестна") \
+  X(CR_EVENT, L"событие 4720") \
+  X(CR_PROFILE, L"по папке профиля, приблизительно") \
   X(INF_GROUPS, L"Группы") \
   X(INF_SESSION, L"Текущая сессия") \
   X(INF_COMMENT, L"Описание") \

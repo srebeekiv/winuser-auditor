@@ -41,6 +41,30 @@ int main() {
     CHECK(ev::FindData(y, L"SubStatus", v) && v == L"0xc000006a");
     CHECK(ev::ParseSystemTime(y) / 10000000ULL - 11644473600ULL == 1577836800ULL);
     CHECK(ev::ParseSystemTime(L"<x/>") == 0);
+
+    // 4720 «Учётная запись была создана» — источник точной даты создания
+    std::wstring c =
+        L"<Event><System><EventID>4720</EventID>"
+        L"<TimeCreated SystemTime='2024-03-12T09:15:42.000000000Z'/></System><EventData>"
+        L"<Data Name='SubjectUserSid'>S-1-5-21-1-2-3-500</Data><Data Name='SubjectUserName'>admin</Data>"
+        L"<Data Name='TargetUserName'>Ivan</Data><Data Name='TargetDomainName'>USER-PC</Data>"
+        L"<Data Name='Privileges'>%%1936</Data><Data Name='Sid'>S-1-5-21-1-2-3-1003</Data></EventData></Event>";
+    std::wstring sid;
+    CHECK(ev::ParseEventId(c) == 4720);
+    CHECK(ev::FindData(c, L"TargetUserName", v) && v == L"Ivan");
+    CHECK(ev::FindData(c, L"TargetDomainName", v) && v == L"USER-PC");
+    CHECK(ev::FindData(c, L"Sid", sid) && sid == L"S-1-5-21-1-2-3-1003");
+    CHECK(!ev::FindData(c, L"TargetUserSid", sid));      // поля с таким именем в этом формате нет
+    // вариант Win10 20H2+ с TargetUserSid вместо Sid
+    std::wstring d = L"<Event><EventData><Data Name='TargetUserSid'>S-1-5-21-9-9-9-1004</Data>"
+                     L"<Data Name='Sid'>S-1-5-21-9-9-9-1004</Data></EventData></Event>";
+    CHECK(ev::FindData(d, L"TargetUserSid", sid) && sid == L"S-1-5-21-9-9-9-1004");
+    // 2024-03-12T09:15:42Z → unix 1710234942
+    CHECK(ev::ParseSystemTime(c) / 10000000ULL - 11644473600ULL == 1710234942ULL);
+    // пустое поле
+    std::wstring e2 = L"<Event><EventData><Data Name='TargetUserName'></Data></EventData></Event>";
+    CHECK(ev::FindData(e2, L"TargetUserName", v) && v.empty());
+
     if (!fails) std::printf("OK\n");
     return fails ? 1 : 0;
 }
