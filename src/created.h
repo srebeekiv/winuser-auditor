@@ -12,7 +12,10 @@ enum CreatedSrc { CS_NONE = 0, CS_EVENT = 1, CS_PROFILE = 2 };
 // SID и домен учётной записи локальной машины. Пустые строки при неудаче (гость без прав и т.п.)
 bool AccountSid(const std::wstring& user, std::wstring& sid, std::wstring& domain);
 
-// Время создания каталога профиля по SID (HKLM\...\ProfileList\<SID>\ProfileImagePath), 0 = недоступно
+// Каталог профиля по SID из HKLM\...\ProfileList\<SID>\ProfileImagePath, пусто = профиля нет
+std::wstring ProfilePath(const std::wstring& sid);
+
+// Время создания каталога профиля — резервный источник даты создания учётки, 0 = недоступно
 ULONGLONG ProfileCreated(const std::wstring& sid);
 
 // Ключ сопоставления события 4720 с конкретной учёткой

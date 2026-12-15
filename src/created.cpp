@@ -42,21 +42,27 @@ bool AccountSid(const std::wstring& user, std::wstring& sid, std::wstring& domai
     return !sid.empty();
 }
 
-ULONGLONG ProfileCreated(const std::wstring& sid) {
-    if (sid.empty()) return 0;
+std::wstring ProfilePath(const std::wstring& sid) {
+    if (sid.empty()) return L"";
     std::wstring key = L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList\\" + sid;
     HKEY k;
-    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, key.c_str(), 0, KEY_READ, &k) != ERROR_SUCCESS) return 0;
-    wchar_t raw[MAX_PATH * 2] = {}, dir[MAX_PATH * 2] = {};
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, key.c_str(), 0, KEY_READ, &k) != ERROR_SUCCESS) return L"";
+    wchar_t raw[MAX_PATH * 2] = L"", dir[MAX_PATH * 2] = L"";
     DWORD cb = sizeof(raw), type = 0;
     LONG r = RegQueryValueExW(k, L"ProfileImagePath", nullptr, &type, reinterpret_cast<BYTE*>(raw), &cb);
     RegCloseKey(k);
-    if (r != ERROR_SUCCESS || (type != REG_EXPAND_SZ && type != REG_SZ) || !raw[0]) return 0;
-    if (!ExpandEnvironmentStringsW(raw, dir, (DWORD)(sizeof(dir) / sizeof(dir[0])))) return 0;
+    if (r != ERROR_SUCCESS || (type != REG_EXPAND_SZ && type != REG_SZ) || !raw[0]) return L"";
+    if (!ExpandEnvironmentStringsW(raw, dir, (DWORD)(sizeof(dir) / sizeof(dir[0])))) return L"";
     size_t n = wcslen(dir);
     while (n > 2 && (dir[n - 1] == L'\\' || dir[n - 1] == L'/')) dir[--n] = L'\0';   // каталог, а не содержимое
+    return dir;
+}
+
+ULONGLONG ProfileCreated(const std::wstring& sid) {
+    std::wstring dir = ProfilePath(sid);
+    if (dir.empty()) return 0;
     WIN32_FILE_ATTRIBUTE_DATA fa;
-    if (!GetFileAttributesExW(dir, GetFileExInfoStandard, &fa)) return 0;
+    if (!GetFileAttributesExW(dir.c_str(), GetFileExInfoStandard, &fa)) return 0;
     return (ULONGLONG)fa.ftCreationTime.dwHighDateTime << 32 | fa.ftCreationTime.dwLowDateTime;
 }
 

@@ -87,9 +87,7 @@ static void NuLayout(NuState* s) {
     MoveWindow(s->lblPwd2, pad + half + gap, y, half, lh, TRUE);       y += lh + 2;
     MoveWindow(s->edPwd, pad, y, half, edh, TRUE);
     MoveWindow(s->edPwd2, pad + half + gap, y, half, edh, TRUE);       y += edh + 2;
-    RECT cl = { 0, 0, w, 4 };
-    MapWindowPoints(s->hwnd, nullptr, (POINT*)&cl, 2);
-    y += lh * 2 + 6;
+    y += lh * 2 + 6;   // отступ на две строки подсказки о политике паролей
     MoveWindow(s->lblGroups, pad, y, w, lh, TRUE);                     y += lh + 2;
     MoveWindow(s->list, pad, y, w, listBottom - pad - y, TRUE);
 }

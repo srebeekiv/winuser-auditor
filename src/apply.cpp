@@ -74,8 +74,10 @@ bool DeleteAccount(const std::wstring& name, DWORD& err) {
 static std::wstring SidOfAccount(const std::wstring& name) {
     BYTE buf[SECURITY_MAX_SID_SIZE];
     DWORD cb = sizeof(buf);
+    wchar_t dom[256] = L"";
+    DWORD cdom = sizeof(dom) / sizeof(dom[0]);
     SID_NAME_USE use;
-    if (!LookupAccountNameW(nullptr, name.c_str(), reinterpret_cast<PSID>(buf), &cb, nullptr, nullptr, &use))
+    if (!LookupAccountNameW(nullptr, name.c_str(), reinterpret_cast<PSID>(buf), &cb, dom, &cdom, &use))
         return L"";
     LPWSTR str = nullptr;
     std::wstring r;

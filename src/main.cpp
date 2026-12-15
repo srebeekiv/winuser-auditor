@@ -360,14 +360,18 @@ static void DeleteSelected() {
     DeleteBlock b = DeleteBlocked(r.u.rid, !me.empty() && !_wcsicmp(me.c_str(), r.u.name.c_str()));
     if (b == DEL_BUILT_IN) { MessageBoxW(g_wnd, Tr(S_DEL_BUILT_IN), Tr(S_APP_TITLE), MB_OK | MB_ICONSTOP); return; }
     if (b == DEL_SELF) { MessageBoxW(g_wnd, Tr(S_DEL_SELF), Tr(S_APP_TITLE), MB_OK | MB_ICONSTOP); return; }
+    std::wstring prof = ProfilePath(r.u.sid);      // удаляется учётка, папка профиля остаётся
     std::wstring q = Fmt(S_DEL_CONFIRM, r.u.name.c_str());
     if (UserIsAdmin(r.u.groups)) q += Tr(S_DEL_CONFIRM_RISK);
     if (MessageBoxW(g_wnd, q.c_str(), Tr(S_MENU_DELETE), MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES)
         return;
     DWORD err = 0;
     if (DeleteAccount(r.u.name, err)) {
-        SetWindowTextW(g_status, Fmt(S_DEL_DONE, r.u.name.c_str()).c_str());
+        std::wstring done = Fmt(S_DEL_DONE, r.u.name.c_str());
+        if (!prof.empty()) done += Fmt(S_DEL_PROFILE, prof.c_str());
         Refresh();
+        SetWindowTextW(g_status, done.c_str());
+        ScheduleSave();
     } else {
         MessageBoxW(g_wnd, Fmt(S_DEL_FAIL, NetErrText(err).c_str(), (unsigned long)err).c_str(),
                     Tr(S_ERR_TITLE), MB_ICONERROR);
@@ -378,9 +382,12 @@ static void CreateNewUser() {
     std::vector<std::wstring> names;
     for (size_t i = 0; i < g_rows.size(); ++i) names.push_back(g_rows[i].u.name);
     std::wstring created;
-    if (OpenNewUser(g_wnd, names, created)) {
-        SetWindowTextW(g_status, Fmt(S_NEW_CREATED, created.c_str()).c_str());
-        Refresh();
+    std::wstring msg;
+    if (OpenNewUser(g_wnd, names, created)) msg = Fmt(S_NEW_CREATED, created.c_str());
+    if (!msg.empty()) {
+        Refresh();                       // иначе только что созданный пользователь уже виден в списке
+        SetWindowTextW(g_status, msg.c_str());
+        ScheduleSave();
     }
 }
 
@@ -460,8 +467,8 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         g_btnNew = MkBtn(h, Tr(S_BTN_NEW), BTN_NEW, hi);
         SendMessageW(g_btnRefresh, WM_SETFONT, (WPARAM)g_font, TRUE);
         SendMessageW(g_btnNew, WM_SETFONT, (WPARAM)g_font, TRUE);
-        AddTip(g_btnRefresh, Tr(S_MENU_REFRESH));
-        AddTip(g_btnNew, Tr(S_CTX_NEW));
+        AddTip(g_btnRefresh, Tr(S_TIP_REFRESH));
+        AddTip(g_btnNew, Tr(S_TIP_NEW));
         for (int i = 0; i < kSnapCount; ++i) {
             g_snaps[i].btn = MkBtn(h, g_snaps[i].file, BTN_SNAP + i, hi);
             SendMessageW(g_snaps[i].btn, WM_SETFONT, (WPARAM)g_font, TRUE);
