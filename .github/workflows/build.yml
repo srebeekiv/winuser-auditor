@@ -42,6 +42,8 @@ jobs:
         run: |
           python3 - <<'PY'
           import glob, struct, sys
+          # IMAGE_OPTIONAL_HEADER: версии ОС в +40, версии подсистемы в +48,
+          # Subsystem/DllCharacteristics в +68/+70 — одинаково для PE32 и PE32+
           want = {'winuser-auditor-x86.exe': 0x14C, 'winuser-auditor-x64.exe': 0x8664}
           rc = 0
           for f in sorted(glob.glob('build/*.exe')):
@@ -52,18 +54,20 @@ jobs:
               opt = off + 24
               mach, = struct.unpack_from('<H', d, off + 4)
               magic, = struct.unpack_from('<H', d, opt)
-              mos, los = struct.unpack_from('<HH', d, opt + 44)
-              msub, lsub = struct.unpack_from('<HH', d, opt + 52)
-              subsys, dllchar = struct.unpack_from('<HH', d, opt + 60)
+              mos, los = struct.unpack_from('<HH', d, opt + 40)
+              msub, lsub = struct.unpack_from('<HH', d, opt + 48)
+              subsys, dllchar = struct.unpack_from('<HH', d, opt + 68)
               name = f.split('/')[-1]
-              print('%s: machine=0x%04X magic=0x%04X os=%d.%d subsystem=%d.%d '
-                    'subsystemId=%d dllCharacteristics=0x%04X'
+              print('%s: machine=0x%04X magic=0x%04X osVersion=%d.%d subsystemVersion=%d.%d '
+                    'subsystem=%d dllCharacteristics=0x%04X'
                     % (name, mach, magic, mos, los, msub, lsub, subsys, dllchar))
               if name in want and mach != want[name]:
-                  print('::error::%s: unexpected machine 0x%04X' % (name, mach)); rc = 1
+                  print('::error::%s: machine 0x%04X, ожидался 0x%04X' % (name, mach, want[name])); rc = 1
               if (msub, lsub) > (6, 0) or (mos, los) > (6, 0):
                   print('::error::%s: версия подсистемы %d.%d выше 6.0 — Windows Vista и Server 2008 '
                         'такой exe не запустят' % (name, msub, lsub)); rc = 1
+              if subsys != 2:
+                  print('::error::%s: subsystem=%d, ожидался 2 (GUI): потерян -mwindows' % (name, subsys)); rc = 1
           sys.exit(rc)
           PY
 
