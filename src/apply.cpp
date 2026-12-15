@@ -2,6 +2,7 @@
 #include <lm.h>
 #include <sddl.h>
 #include <cstdio>
+#include <cwchar>
 
 // сверяем копии флагов из patch.h с заголовком платформы
 static_assert(UF_ACCOUNTDISABLE_ == UF_ACCOUNTDISABLE, "UF_ACCOUNTDISABLE разошёлся с lm.h");
@@ -14,6 +15,7 @@ struct OneStr { LPWSTR v; };
 struct OneDword { DWORD v; };
 struct OneSid { PSID sid; };
 
+// возвращает NET_API_STATUS; NERR_Success — успех
 static NET_API_STATUS SetUserStr(LPCWSTR user, DWORD level, std::wstring& val) {
     OneStr s = { const_cast<LPWSTR>(val.c_str()) };
     return NetUserSetInfo(nullptr, user, level, reinterpret_cast<LPBYTE>(&s), nullptr);
@@ -61,6 +63,84 @@ bool ApplyPatch(const std::wstring& account, const std::wstring& sid, const Patc
         }
     }
     return errs.empty();
+}
+
+bool DeleteAccount(const std::wstring& name, DWORD& err) {
+    err = NetUserDel(nullptr, name.c_str());
+    return err == NERR_Success;
+}
+
+// SID учётной записи по имени (нужен для добавления в группы сразу после создания)
+static std::wstring SidOfAccount(const std::wstring& name) {
+    BYTE buf[SECURITY_MAX_SID_SIZE];
+    DWORD cb = sizeof(buf);
+    SID_NAME_USE use;
+    if (!LookupAccountNameW(nullptr, name.c_str(), reinterpret_cast<PSID>(buf), &cb, nullptr, nullptr, &use))
+        return L"";
+    LPWSTR str = nullptr;
+    std::wstring r;
+    if (ConvertSidToStringSidW(reinterpret_cast<PSID>(buf), &str) && str) { r = str; LocalFree(str); }
+    return r;
+}
+
+bool CreateAccount(const NewAccount& na, DWORD& err, std::vector<OpError>& post) {
+    USER_INFO_1 u1 = {};
+    u1.usri1_name = const_cast<LPWSTR>(na.name.c_str());
+    u1.usri1_password = const_cast<LPWSTR>(na.password.c_str());
+    u1.usri1_priv = USER_PRIV_USER;            // админом делаем через группу, а не через priv
+    u1.usri1_home_dir = nullptr;
+    std::wstring comment = na.comment.empty() ? std::wstring(L"") : na.comment;
+    u1.usri1_comment = comment.empty() ? nullptr : &comment[0];
+    u1.usri1_flags = UF_SCRIPT | (na.neverExpires ? UF_DONT_EXPIRE_PASSWD : 0);
+    u1.usri1_script_path = nullptr;
+    err = NetUserAdd(nullptr, 1, reinterpret_cast<LPBYTE>(&u1), nullptr);
+    if (err != NERR_Success) return false;
+    if (!na.fullName.empty()) {
+        std::wstring full = na.fullName;
+        DWORD e = SetUserStr(na.name.c_str(), 1011, full);
+        if (e != NERR_Success) { OpError o; o.op = OP_FULLNAME; o.code = e; post.push_back(o); }
+    }
+    std::wstring sid = SidOfAccount(na.name);
+    for (size_t i = 0; i < na.groups.size(); ++i) {
+        DWORD e = 0;
+        if (sid.empty() || !ChangeGroupMembership(sid, na.groups[i], true, e)) {
+            OpError o; o.op = OP_GROUP_ADD; o.code = e ? e : ERROR_NONE_MAPPED; o.group = na.groups[i];
+            post.push_back(o);
+        }
+    }
+    return true;
+}
+
+std::wstring AdminGroupName() {
+    static std::wstring cached;
+    if (!cached.empty()) return cached;
+    PSID sid = nullptr;
+    if (!ConvertStringSidToSidW(L"S-1-5-32-544", &sid) || !sid) return L"Administrators";
+    wchar_t name[256] = L"", dom[256] = L"";
+    DWORD cn = 256, cd = 256;
+    SID_NAME_USE use;
+    if (LookupAccountSidW(nullptr, sid, name, &cn, dom, &cd, &use)) cached = name;
+    LocalFree(sid);
+    if (cached.empty()) cached = L"Administrators";
+    return cached;
+}
+
+bool UserIsAdmin(const std::vector<std::wstring>& groups) {
+    std::wstring admin = AdminGroupName();
+    for (size_t i = 0; i < groups.size(); ++i)
+        if (!_wcsicmp(groups[i].c_str(), admin.c_str())) return true;
+    return false;
+}
+
+std::wstring CurrentUserName() {
+    DWORD cb = 0;
+    GetUserNameW(nullptr, &cb);
+    if (cb == 0 || cb > 4096) return L"";
+    std::wstring s;
+    s.resize(cb);
+    if (!GetUserNameW(&s[0], &cb)) return L"";
+    s.resize(lstrlenW(s.c_str()));
+    return s;
 }
 
 bool LoadLocalGroups(std::vector<std::wstring>& out, DWORD& err) {

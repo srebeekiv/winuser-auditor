@@ -97,6 +97,12 @@ std::vector<std::wstring> FlagDiff(unsigned long before, unsigned long after) {
     return v;
 }
 
+DeleteBlock DeleteBlocked(unsigned long rid, bool isSelf) {
+    if (rid == 500) return DEL_BUILT_IN;      // встроенный Administrator
+    if (isSelf) return DEL_SELF;
+    return DEL_OK;
+}
+
 bool PatchRisky(const Patch& p, const Current& c, const std::wstring& adminGroup) {
     if (adminGroup.empty()) return false;
     for (size_t i = 0; i < p.size(); ++i) {

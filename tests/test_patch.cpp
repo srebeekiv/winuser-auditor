@@ -125,6 +125,12 @@ int main() {
     CHECK(f.size() == 1 && f[0] == W(L"unlock"));
     CHECK(FlagDiff(UF_ACCOUNTDISABLE_, UF_ACCOUNTDISABLE_).empty());
 
+    // ---- удаление ----
+    CHECK(DeleteBlocked(1001, false) == DEL_OK);
+    CHECK(DeleteBlocked(500, false) == DEL_BUILT_IN);      // встроенный администратор
+    CHECK(DeleteBlocked(501, true) == DEL_SELF);           // своя учётка
+    CHECK(DeleteBlocked(1001, true) == DEL_SELF);
+
     // ---- рискованное ----
     Current adm = MakeCurrent();
     adm.groups.push_back(W(L"Administrators"));

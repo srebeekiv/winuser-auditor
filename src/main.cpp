@@ -4,6 +4,7 @@
 #include <commctrl.h>
 #include <lm.h>
 #include <wtsapi32.h>
+#include <shellapi.h>   // ShellExecuteW для системных оснасток
 #include <algorithm>
 #include <string>
 #include <vector>
@@ -13,6 +14,9 @@
 #include "events.h"
 #include "created.h"
 #include "props.h"
+#include "newuser.h"
+#include "apply.h"
+#include "patch.h"
 #include "res.h"
 
 #define WM_APP_CREATED (WM_APP + 5)
@@ -41,11 +45,25 @@ HICON AppIcon(BOOL small) {
     return ic;
 }
 static HWND g_wnd, g_list, g_status;
+static HWND g_btnRefresh, g_btnNew, g_tip;
+
+// Кнопки системных оснасток: подпись — имя файла, тултип — «человеческое» имя оснастки
+struct Snap { const wchar_t* file; StrId tip; HWND btn; };
+static Snap g_snaps[] = {
+    {L"gpedit.msc", S_TIP_GPEDIT, nullptr},   {L"compmgmt.msc", S_TIP_COMPMGMT, nullptr},
+    {L"secpol.msc", S_TIP_SECPOL, nullptr},   {L"sysdm.cpl", S_TIP_SYSDM, nullptr},
+    {L"appwiz.cpl", S_TIP_APPWIZ, nullptr},   {L"ncpa.cpl", S_TIP_NCPA, nullptr}
+};
+static const int kSnapCount = int(sizeof(g_snaps) / sizeof(g_snaps[0]));
 static std::vector<Row> g_rows;
 static int g_sortCol = C_NAME;
 static bool g_sortAsc = true;
 
-enum { IDM_REFRESH = 101, IDM_EXIT, IDM_ABOUT, IDM_DETAILS, IDM_PROPS, TIMER_SAVE = 1 };
+enum {
+    IDM_REFRESH = 101, IDM_EXIT, IDM_ABOUT, IDM_DETAILS, IDM_PROPS, IDM_NEW, IDM_DELETE,
+    BTN_REFRESH = 201, BTN_NEW = 202, BTN_SNAP = 210,      // BTN_SNAP + i
+    TIMER_SAVE = 1
+};
 static const wchar_t* kSec = L"main";
 
 static std::wstring Join(const std::vector<std::wstring>& v, const wchar_t* sep) {
@@ -278,6 +296,113 @@ static void LoadColumnState() {
     g_sortAsc = IniGetInt(kSec, L"sortasc", 1) != 0;
 }
 
+// ширина текста текущим шрифтом интерфейса (без привязки к окну: нужно и в WM_GETMINMAXINFO)
+static int TextPx(const wchar_t* t) {
+    HDC dc = GetDC(nullptr);
+    HFONT old = g_font ? (HFONT)SelectObject(dc, g_font) : nullptr;
+    SIZE sz = {};
+    GetTextExtentPoint32W(dc, t, lstrlenW(t), &sz);
+    if (old) SelectObject(dc, old);
+    ReleaseDC(nullptr, dc);
+    return sz.cx;
+}
+
+// ширина нижнего ряда кнопок: «Обновить», «Создать» и шесть оснасток
+static int BarWidth() {
+    int pad = 6, w = pad;
+    w += TextPx(Tr(S_BTN_REFRESH)) + 24 + pad;
+    w += TextPx(Tr(S_BTN_NEW)) + 24 + pad * 2;
+    for (int i = 0; i < kSnapCount; ++i) w += TextPx(g_snaps[i].file) + 24 + pad;
+    return w + pad;
+}
+
+static void AddTip(HWND btn, const wchar_t* text) {
+    if (!g_tip) return;
+    TOOLINFOW ti = {};
+    ti.cbSize = sizeof(ti);
+    ti.uFlags = TTF_IDISHWND | TTF_SUBCLASS;
+    ti.hwnd = g_wnd;
+    ti.uId = (UINT_PTR)btn;
+    ti.lpszText = const_cast<wchar_t*>(text);
+    SendMessageW(g_tip, TTM_ADDTOOLW, 0, (LPARAM)&ti);
+}
+
+static HWND MkBtn(HWND h, const wchar_t* text, int id, HINSTANCE hi) {
+    return CreateWindowExW(0, L"BUTTON", text, WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
+                           0, 0, 10, 10, h, (HMENU)(INT_PTR)id, hi, nullptr);
+}
+
+// Оснастка запускается отдельным процессом; отсутствие (Home-редакции) — не причина падать
+static void RunSnap(const wchar_t* file) {
+    HINSTANCE r = ShellExecuteW(g_wnd, L"open", file, nullptr, nullptr, SW_SHOWNORMAL);
+    if ((INT_PTR)r <= 32)
+        MessageBoxW(g_wnd, Fmt(S_SNAP_FAIL, file, (int)(INT_PTR)r).c_str(), Tr(S_ERR_TITLE), MB_ICONERROR);
+}
+
+// строка под курсором/выбранная — с учётом сортировки списка
+static bool SelectedRow(int& rowIdx) {
+    int i = ListView_GetNextItem(g_list, -1, LVNI_SELECTED);
+    if (i < 0) return false;
+    LVITEMW it = {};
+    it.mask = LVIF_PARAM;
+    it.iItem = i;
+    if (!SendMessageW(g_list, LVM_GETITEMW, 0, (LPARAM)&it)) return false;
+    if (it.lParam < 0 || (size_t)it.lParam >= g_rows.size()) return false;
+    rowIdx = (int)it.lParam;
+    return true;
+}
+
+static void DeleteSelected() {
+    int ri = 0;
+    if (!SelectedRow(ri)) { SetWindowTextW(g_status, Tr(S_NO_SELECTION)); return; }
+    const Row& r = g_rows[ri];
+    std::wstring me = CurrentUserName();
+    DeleteBlock b = DeleteBlocked(r.u.rid, !me.empty() && !_wcsicmp(me.c_str(), r.u.name.c_str()));
+    if (b == DEL_BUILT_IN) { MessageBoxW(g_wnd, Tr(S_DEL_BUILT_IN), Tr(S_APP_TITLE), MB_OK | MB_ICONSTOP); return; }
+    if (b == DEL_SELF) { MessageBoxW(g_wnd, Tr(S_DEL_SELF), Tr(S_APP_TITLE), MB_OK | MB_ICONSTOP); return; }
+    std::wstring q = Fmt(S_DEL_CONFIRM, r.u.name.c_str());
+    if (UserIsAdmin(r.u.groups)) q += Tr(S_DEL_CONFIRM_RISK);
+    if (MessageBoxW(g_wnd, q.c_str(), Tr(S_MENU_DELETE), MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES)
+        return;
+    DWORD err = 0;
+    if (DeleteAccount(r.u.name, err)) {
+        SetWindowTextW(g_status, Fmt(S_DEL_DONE, r.u.name.c_str()).c_str());
+        Refresh();
+    } else {
+        MessageBoxW(g_wnd, Fmt(S_DEL_FAIL, NetErrText(err).c_str(), (unsigned long)err).c_str(),
+                    Tr(S_ERR_TITLE), MB_ICONERROR);
+    }
+}
+
+static void CreateNewUser() {
+    std::vector<std::wstring> names;
+    for (size_t i = 0; i < g_rows.size(); ++i) names.push_back(g_rows[i].u.name);
+    std::wstring created;
+    if (OpenNewUser(g_wnd, names, created)) {
+        SetWindowTextW(g_status, Fmt(S_NEW_CREATED, created.c_str()).c_str());
+        Refresh();
+    }
+}
+
+static void ShowContextMenu(POINT ptScreen) {
+    int ri = 0;
+    bool have = SelectedRow(ri);
+    HMENU m = CreatePopupMenu();
+    if (have) {
+        AppendMenuW(m, MF_STRING, IDM_DETAILS, Tr(S_CTX_DETAILS));
+        AppendMenuW(m, MF_STRING, IDM_PROPS, Tr(S_CTX_PROPS));
+        AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(m, MF_STRING, IDM_DELETE, Tr(S_CTX_DELETE));
+    } else {
+        AppendMenuW(m, MF_STRING, IDM_REFRESH, Tr(S_CTX_REFRESH));
+        AppendMenuW(m, MF_STRING, IDM_NEW, Tr(S_CTX_NEW));
+    }
+    UINT cmd = TrackPopupMenuEx(m, TPM_RIGHTBUTTON | TPM_RETURNCMD | TPM_NONOTIFY,
+                                ptScreen.x, ptScreen.y, g_wnd, nullptr);
+    DestroyMenu(m);
+    if (cmd) SendMessageW(g_wnd, WM_COMMAND, MAKEWPARAM(cmd, 0), 0);
+}
+
 // свойства выбранной строки (список может быть отсортирован — идём через lParam)
 static void ShowProps() {
     int i = ListView_GetNextItem(g_list, -1, LVNI_SELECTED);
@@ -326,6 +451,22 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         }
         SendMessageW(g_list, WM_SETFONT, (WPARAM)g_font, TRUE);
         SendMessageW(g_status, WM_SETFONT, (WPARAM)g_font, TRUE);
+        HINSTANCE hi = GetModuleHandleW(nullptr);
+        g_tip = CreateWindowExW(0, TOOLTIPS_CLASS, nullptr, WS_POPUP | TTS_NOPREFIX | TTS_ALWAYSTIP,
+                                CW_USEDEFAULT, CW_USEDEFAULT, 0, 0, h, nullptr, hi, nullptr);
+        SendMessageW(g_tip, TTM_SETMAXTIPWIDTH, 0, 360);
+        SendMessageW(g_tip, TTM_SETDELAYTIME, TTDT_AUTOPOP, 8000);
+        g_btnRefresh = MkBtn(h, Tr(S_BTN_REFRESH), BTN_REFRESH, hi);
+        g_btnNew = MkBtn(h, Tr(S_BTN_NEW), BTN_NEW, hi);
+        SendMessageW(g_btnRefresh, WM_SETFONT, (WPARAM)g_font, TRUE);
+        SendMessageW(g_btnNew, WM_SETFONT, (WPARAM)g_font, TRUE);
+        AddTip(g_btnRefresh, Tr(S_MENU_REFRESH));
+        AddTip(g_btnNew, Tr(S_CTX_NEW));
+        for (int i = 0; i < kSnapCount; ++i) {
+            g_snaps[i].btn = MkBtn(h, g_snaps[i].file, BTN_SNAP + i, hi);
+            SendMessageW(g_snaps[i].btn, WM_SETFONT, (WPARAM)g_font, TRUE);
+            AddTip(g_snaps[i].btn, Tr(g_snaps[i].tip));
+        }
         LoadColumnState();
         Refresh();
         return 0;
@@ -335,8 +476,35 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         RECT rc, rs;
         GetClientRect(h, &rc);
         GetWindowRect(g_status, &rs);
-        MoveWindow(g_list, 0, 0, rc.right, rc.bottom - (rs.bottom - rs.top), TRUE);
+        int statusH = rs.bottom - rs.top;
+        TEXTMETRICW tm = {};
+        HDC dc = GetDC(h);
+        HFONT old = g_font ? (HFONT)SelectObject(dc, g_font) : nullptr;
+        GetTextMetricsW(dc, &tm);
+        if (old) SelectObject(dc, old);
+        ReleaseDC(h, dc);
+        int bh = tm.tmHeight + 14, pad = 6;
+        int by = rc.bottom - statusH - bh - pad;
+        int x = pad;
+        int wr = TextPx(Tr(S_BTN_REFRESH)) + 24, wn = TextPx(Tr(S_BTN_NEW)) + 24;
+        MoveWindow(g_btnRefresh, x, by, wr, bh, TRUE);                         x += wr + pad;
+        MoveWindow(g_btnNew, x, by, wn, bh, TRUE);                             x += wn + pad * 2;
+        for (int i = 0; i < kSnapCount; ++i) {
+            int w = TextPx(g_snaps[i].file) + 24;
+            MoveWindow(g_snaps[i].btn, x, by, w, bh, TRUE);
+            x += w + pad;
+        }
+        MoveWindow(g_list, 0, 0, rc.right, by - pad, TRUE);
         if (wp != SIZE_MINIMIZED) ScheduleSave();
+        return 0;
+    }
+    case WM_GETMINMAXINFO: {
+        // нижний ряд кнопок не должен обрезаться: минимальная ширина — по его размеру
+        MINMAXINFO* mmi = reinterpret_cast<MINMAXINFO*>(lp);
+        int need = BarWidth();
+        if (need < 760) need = 760;
+        mmi->ptMinTrackSize.x = need;
+        mmi->ptMinTrackSize.y = 360;
         return 0;
     }
     case WM_MOVE:
@@ -360,6 +528,18 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             } else if (n->code == NM_DBLCLK) {
                 int i = reinterpret_cast<NMITEMACTIVATE*>(lp)->iItem;
                 if (i >= 0) ShowDetails(i);
+            } else if (n->code == NM_RCLICK) {
+                POINT pt;
+                GetCursorPos(&pt);
+                LVHITTESTINFO ht = {};
+                ht.pt = pt;
+                ScreenToClient(g_list, &ht.pt);
+                int i = ListView_SubItemHitTest(g_list, &ht);
+                if (i >= 0 && !(ListView_GetItemState(g_list, i, LVIS_SELECTED) & LVIS_SELECTED)) {
+                    ListView_SetItemState(g_list, -1, 0, LVIS_SELECTED);
+                    ListView_SetItemState(g_list, i, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+                }
+                ShowContextMenu(pt);
             } else if (n->code == LVN_KEYDOWN) {
                 WORD k = reinterpret_cast<NMLVKEYDOWN*>(lp)->wVKey;
                 if (k == VK_RETURN) {
@@ -386,7 +566,16 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             break;
         }
         case IDM_PROPS: ShowProps(); break;
+        case IDM_NEW: CreateNewUser(); break;
+        case IDM_DELETE: DeleteSelected(); break;
+        case BTN_REFRESH: Refresh(); break;
+        case BTN_NEW: CreateNewUser(); break;
         case IDM_ABOUT: MessageBoxW(h, Tr(S_ABOUT_TEXT), Tr(S_MENU_ABOUT), MB_ICONINFORMATION); break;
+        default: {
+            int id = LOWORD(wp);
+            if (id >= BTN_SNAP && id < BTN_SNAP + kSnapCount) RunSnap(g_snaps[id - BTN_SNAP].file);
+            break;
+        }
         }
         return 0;
     case WM_APP_CREATED:
@@ -422,8 +611,11 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE, LPSTR, int show) {
     AppendMenuW(mf, MF_STRING, IDM_REFRESH, Tr(S_MENU_REFRESH));
     AppendMenuW(mf, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(mf, MF_STRING, IDM_EXIT, Tr(S_MENU_EXIT));
+    AppendMenuW(mu, MF_STRING, IDM_NEW, (std::wstring(Tr(S_CTX_NEW)) + L"\tIns").c_str());
+    AppendMenuW(mu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(mu, MF_STRING, IDM_DETAILS, Tr(S_MENU_DETAILS));
     AppendMenuW(mu, MF_STRING, IDM_PROPS, Tr(S_MENU_PROPS));
+    AppendMenuW(mu, MF_STRING, IDM_DELETE, Tr(S_MENU_DELETE));
     AppendMenuW(mh, MF_STRING, IDM_ABOUT, Tr(S_MENU_ABOUT));
     AppendMenuW(mb, MF_POPUP, (UINT_PTR)mf, Tr(S_MENU_FILE));
     AppendMenuW(mb, MF_POPUP, (UINT_PTR)mu, Tr(S_MENU_USER));
@@ -441,8 +633,9 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE, LPSTR, int show) {
     ShowWindow(win, IniGetInt(kSec, L"max", 0) ? SW_SHOWMAXIMIZED : show);
     UpdateWindow(win);
 
-    ACCEL acc[] = {{FVIRTKEY, VK_F5, IDM_REFRESH}, {FVIRTKEY, VK_F4, IDM_PROPS}};
-    HACCEL ha = CreateAcceleratorTableW(acc, 2);
+    ACCEL acc[] = {{FVIRTKEY, VK_F5, IDM_REFRESH}, {FVIRTKEY, VK_F4, IDM_PROPS},
+                   {FVIRTKEY, VK_INSERT, IDM_NEW}, {FVIRTKEY, VK_DELETE, IDM_DELETE}};
+    HACCEL ha = CreateAcceleratorTableW(acc, 4);
     MSG m;
     while (GetMessageW(&m, nullptr, 0, 0) > 0) {
         if (TranslateAcceleratorW(win, ha, &m)) continue;

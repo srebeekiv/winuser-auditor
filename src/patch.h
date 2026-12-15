@@ -1,6 +1,7 @@
 // План изменений учётной записи: проверка имени, сравнение «было/стало», список операций.
 // Файл без Win32 — его логика покрыта тестами (make test), применение — в src/apply.cpp.
 #pragma once
+
 #include <string>
 #include <vector>
 
@@ -71,6 +72,11 @@ Patch BuildPatch(const Current& c, const Desired& d);
 // Какие биты UF_* изменились — ключи для строк предпросмотра:
 // "disable" "enable" "never" "expires" "unlock"
 std::vector<std::wstring> FlagDiff(unsigned long before, unsigned long after);
+
+// Встроенный администратор (RID 500) и своя учётка — не удаляем: это верный способ
+// остаться без доступа к машине.
+enum DeleteBlock { DEL_OK = 0, DEL_BUILT_IN, DEL_SELF };
+DeleteBlock DeleteBlocked(unsigned long rid, bool isSelf);
 
 // Отдельно про опасные операции: снятие администратора с последней учётки с правами админа и т.п.
 bool PatchRisky(const Patch& p, const Current& c, const std::wstring& adminGroup);

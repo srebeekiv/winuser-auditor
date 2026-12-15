@@ -1,7 +1,6 @@
 #include "props.h"
 #include <commctrl.h>
 #include <lm.h>
-#include <sddl.h>
 #include <algorithm>
 #include <string>
 #include <vector>
@@ -73,19 +72,6 @@ static void EnablePwds(PState* s) {
     bool on = Checked(s->cbPwdOn);
     EnableWindow(s->edPwd1, on);
     EnableWindow(s->edPwd2, on);
-}
-
-// Локализованное имя группы администраторов: «Administrators» или «Администраторы» как в системе
-static std::wstring GroupNameBySid(const wchar_t* sidStr) {
-    PSID sid = nullptr;
-    if (!ConvertStringSidToSidW(sidStr, &sid) || !sid) return L"";
-    wchar_t name[256] = L"", dom[256] = L"";
-    DWORD cn = 256, cd = 256;
-    SID_NAME_USE use;
-    std::wstring r;
-    if (LookupAccountSidW(nullptr, sid, name, &cn, dom, &cd, &use)) r = name;
-    LocalFree(sid);
-    return r;
 }
 
 static HWND Mk(HWND h, const wchar_t* cls, const wchar_t* text, DWORD style, int id, HINSTANCE hi) {
@@ -378,7 +364,7 @@ bool OpenUserProps(HWND owner, const UserInfo& u, const std::vector<std::wstring
     st.cur.groups = u.groups;
     st.sid = u.sid;
     st.taken = otherUsers;
-    st.adminGroup = GroupNameBySid(L"S-1-5-32-544");
+    st.adminGroup = AdminGroupName();
     DWORD ge = 0;
     if (!LoadLocalGroups(st.groups, ge)) {
         MessageBoxW(owner, Fmt(S_EN_GROUPS, (unsigned long)ge).c_str(), Tr(S_ERR_TITLE), MB_ICONERROR);

@@ -29,6 +29,8 @@ jobs:
 
       - name: Проверка зависимостей (только системные DLL)
         run: |
+          # список системных DLL, которые мы сознательно используем (все есть в Vista/Server 2008)
+          allowed="advapi32.dll comctl32.dll gdi32.dll kernel32.dll msvcrt.dll netapi32.dll shell32.dll user32.dll wevtapi.dll wtsapi32.dll"
           for f in build/*.exe; do
             echo "== $f"
             if [ "$f" = "build/winuser-auditor-x64.exe" ]; then OD=x86_64-w64-mingw32-objdump; else OD=i686-w64-mingw32-objdump; fi
@@ -36,6 +38,12 @@ jobs:
             if $OD -p "$f" | grep -qiE "libgcc|libstdc|libwinpthread"; then
               echo "::error::Найдена зависимость от runtime-DLL MinGW"; exit 1
             fi
+            for d in $($OD -p "$f" | grep "DLL Name" | sed 's/.*DLL Name: //' | tr 'A-Z' 'a-z' | sort -u); do
+              case " $allowed " in
+                *" $d "*) ;;
+                *) echo "::error::$f: неожиданная зависимость $d (её может не быть в Vista)"; exit 1 ;;
+              esac
+            done
           done
 
       - name: Проверка PE-заголовка — порог Windows Vista / Server 2008
