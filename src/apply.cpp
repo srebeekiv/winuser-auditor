@@ -114,6 +114,11 @@ bool CreateAccount(const NewAccount& na, DWORD& err, std::vector<OpError>& post)
             post.push_back(o);
         }
     }
+    // сервисную учётку прячем с экрана входа сразу: иначе для этого приходится её открывать
+    if (na.hidden) {
+        DWORD e = 0;
+        if (!SetHideHidden(na.name, e)) { OpError o; o.op = OP_HIDE_SET; o.code = e; post.push_back(o); }
+    }
     return true;
 }
 

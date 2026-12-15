@@ -20,7 +20,16 @@ static std::wstring BuildXPath(const std::wstring& user) {
         if (!cond.empty()) cond += L" or ";
         cond += L"Data[@Name='TargetUserName']=\"" + n + L"\"";
     }
-    return L"*[System[(EventID=4624 or EventID=4625 or EventID=4634 or EventID=4647)] and EventData[" + cond + L"]]";
+    // 4720…4781 — управление учётной записью (история изменений). У 4781 поля TargetUserName нет,
+    // там имена в OldUserName/NewUserName, поэтому условие по имени расширяем.
+    std::wstring cond2;
+    for (auto& n : v) {
+        if (!cond2.empty()) cond2 += L" or ";
+        cond2 += L"Data[@Name='OldUserName']=\"" + n + L"\" or Data[@Name='NewUserName']=\"" + n + L"\"";
+    }
+    return L"*[System[(EventID=4624 or EventID=4625 or EventID=4634 or EventID=4647 or EventID=4720 or"
+           L" EventID=4722 or EventID=4723 or EventID=4724 or EventID=4725 or EventID=4726 or EventID=4738 or"
+           L" EventID=4740 or EventID=4767 or EventID=4781)] and EventData[" + cond + L" or " + cond2 + L"]]";
 }
 
 static bool ParseEvent(const std::wstring& xml, LogEvent& e) {
@@ -37,6 +46,10 @@ static bool ParseEvent(const std::wstring& xml, LogEvent& e) {
     ev::FindData(xml, L"Status", e.status);
     ev::FindData(xml, L"SubStatus", e.subStatus);
     if (ev::FindData(xml, L"LogonType", t) && !t.empty()) e.logonType = (int)wcstol(t.c_str(), nullptr, 10);
+    ev::FindData(xml, L"SubjectUserName", e.subject);
+    ev::FindData(xml, L"OldUserName", e.oldName);
+    ev::FindData(xml, L"NewUserName", e.newName);
+    if (e.workstation.empty()) ev::FindData(xml, L"CallerComputerName", e.workstation);
     return true;
 }
 

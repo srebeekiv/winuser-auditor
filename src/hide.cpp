@@ -1,4 +1,5 @@
 #include "hide.h"
+
 #include <cwchar>
 
 static const wchar_t* kUserListKey =
@@ -70,4 +71,28 @@ bool MoveHideValue(const std::wstring& from, const std::wstring& to, DWORD& err)
     if (v != HV_ZERO && v != HV_ONE) return true;          // переносить нечего
     if (!WriteValue(to, v == HV_ZERO ? 0 : 1, err)) return false;
     return ClearHideValue(from, err);
+}
+
+std::vector<std::wstring> HiddenAccounts() {
+    std::vector<std::wstring> out;
+    for (size_t i = 0; i < sizeof(kViews) / sizeof(kViews[0]); ++i) {
+        HKEY k = OpenView(KEY_READ, kViews[i], false);
+        if (!k) continue;
+        wchar_t name[256] = L"";
+        DWORD type = 0;
+        for (DWORD idx = 0;; ++idx) {
+            DWORD cn = sizeof(name) / sizeof(name[0]), cb = sizeof(DWORD);
+            DWORD data = 1;
+            LONG r = RegEnumValueW(k, idx, name, &cn, nullptr, &type,
+                                   reinterpret_cast<BYTE*>(&data), &cb);
+            if (r == ERROR_NO_MORE_ITEMS) break;
+            if (r != ERROR_SUCCESS || type != REG_DWORD || cb != sizeof(data) || data != 0 || !name[0]) continue;
+            bool known = false;
+            for (size_t j = 0; j < out.size(); ++j)
+                if (!_wcsicmp(out[j].c_str(), name)) { known = true; break; }
+            if (!known) out.push_back(name);
+        }
+        RegCloseKey(k);
+    }
+    return out;
 }

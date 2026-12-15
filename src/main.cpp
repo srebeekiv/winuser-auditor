@@ -13,19 +13,24 @@
 #include "detail.h"
 #include "events.h"
 #include "created.h"
+#include "hide.h"
+#include "autologon.h"
 #include "props.h"
 #include "newuser.h"
+#include "aldlg.h"
 #include "apply.h"
 #include "patch.h"
 #include "res.h"
 
 #define WM_APP_CREATED (WM_APP + 5)
 
-enum Col { C_NAME, C_FULL, C_ACCT, C_CREATED, C_SESSION, C_LOGON, C_IDLE, C_LASTLOGON, C_GROUPS, C_COMMENT, C_COUNT };
-static const int kColVersion = 2;   // меняем при изменении состава колонок: сбрасывает сохранённые cw*/co*
+enum Col { C_NAME, C_FULL, C_ACCT, C_CREATED, C_SESSION, C_LOGON, C_IDLE, C_LASTLOGON, C_GROUPS, C_COMMENT,
+           C_HIDDEN, C_AUTOLOG, C_COUNT };
+static const int kColVersion = 3;   // меняем при изменении состава колонок: сбрасывает сохранённые cw*/co*
 static const StrId kColIds[C_COUNT] = {S_COL_NAME, S_COL_FULL, S_COL_ACCT, S_COL_CREATED, S_COL_SESSION,
-                                       S_COL_LOGON, S_COL_IDLE, S_COL_LASTLOGON, S_COL_GROUPS, S_COL_COMMENT};
-static const int kColWidths[C_COUNT] = {130, 140, 110, 140, 90, 140, 90, 140, 220, 200};
+                                       S_COL_LOGON, S_COL_IDLE, S_COL_LASTLOGON, S_COL_GROUPS, S_COL_COMMENT,
+                                       S_COL_HIDDEN, S_COL_AUTOLOG};
+static const int kColWidths[C_COUNT] = {130, 140, 110, 140, 90, 140, 90, 140, 220, 200, 70, 90};
 
 struct Row {
     UserInfo u;
@@ -61,11 +66,14 @@ static Snap g_snaps[] = {
 };
 static const int kSnapCount = int(sizeof(g_snaps) / sizeof(g_snaps[0]));
 static std::vector<Row> g_rows;
+static std::vector<std::wstring> g_hidden;   // имена с UserList = 0 (читаем один раз на обновление)
+static std::wstring g_autoUser;              // учётная запись автологона, пусто = выключен
 static int g_sortCol = C_NAME;
 static bool g_sortAsc = true;
 
 enum {
     IDM_REFRESH = 101, IDM_EXIT, IDM_ABOUT, IDM_DETAILS, IDM_PROPS, IDM_NEW, IDM_DELETE,
+    IDM_HIDE, IDM_UNHIDE, IDM_AL, IDM_CODES, IDM_LANG_AUTO, IDM_LANG_RU, IDM_LANG_EN,
     BTN_REFRESH = 201, BTN_NEW = 202, BTN_SNAP = 210,      // BTN_SNAP + i
     TIMER_SAVE = 1
 };
@@ -95,6 +103,12 @@ static void BuildRows() {
             if (_wcsicmp(s.user.c_str(), u.name.c_str()) != 0) continue;
             if (!best || (s.state == WTSActive && best->state != WTSActive)) best = &s;
         }
+        bool hid = false;
+        for (size_t k = 0; k < g_hidden.size(); ++k)
+            if (!_wcsicmp(g_hidden[k].c_str(), u.name.c_str())) { hid = true; break; }
+        r.cell[C_HIDDEN] = hid ? Tr(S_TXT_YES) : Tr(S_TXT_DASH);
+        r.cell[C_AUTOLOG] = (!g_autoUser.empty() && !_wcsicmp(g_autoUser.c_str(), u.name.c_str()))
+            ? Tr(S_TXT_YES) : Tr(S_TXT_DASH);
         r.cell[C_NAME] = u.name;
         r.cell[C_FULL] = u.fullName;
         r.cell[C_ACCT] = AccountStateText(u.flags);
@@ -239,6 +253,9 @@ static void Populate() {
 
 static void Refresh() {
     SetCursor(LoadCursor(nullptr, IDC_WAIT));
+    g_hidden = HiddenAccounts();
+    AutoLogonState al = QueryAutoLogon();
+    g_autoUser = al.enabled ? al.user : L"";
     BuildRows();
     Populate();
     int online = 0;
@@ -395,7 +412,47 @@ static bool SelectedRow(int& rowIdx) {
     return true;
 }
 
+static std::vector<int> SelectedRows() {
+    std::vector<int> rows;
+    for (int i = ListView_GetNextItem(g_list, -1, LVNI_SELECTED); i >= 0;
+         i = ListView_GetNextItem(g_list, i, LVNI_SELECTED)) {
+        LVITEMW it = {};
+        it.mask = LVIF_PARAM;
+        it.iItem = i;
+        if (!SendMessageW(g_list, LVM_GETITEMW, 0, (LPARAM)&it)) continue;
+        if (it.lParam >= 0 && (size_t)it.lParam < g_rows.size()) rows.push_back((int)it.lParam);
+    }
+    return rows;
+}
+
+// Пакетное «не показывать на экране входа» для выделения: отметка в UserList, по одной
+// записи на учётку; сбой на части учёток не отменяет остальные.
+static void SetHiddenForSelection(bool hide) {
+    std::vector<int> rows = SelectedRows();
+    if (rows.empty()) { SetWindowTextW(g_status, Tr(S_HID_NONE)); return; }
+    int done = 0;
+    DWORD last = 0;
+    for (size_t i = 0; i < rows.size(); ++i) {
+        const std::wstring& name = g_rows[rows[i]].u.name;
+        DWORD err = 0;
+        bool ok = hide ? SetHideHidden(name, err) : ClearHideValue(name, err);
+        if (ok) ++done; else last = err;
+    }
+    std::wstring msg = done == (int)rows.size()
+        ? Fmt(S_HID_DONE, done)
+        : Fmt(S_HID_PART, done, (int)rows.size(), (int)rows.size() - done, (unsigned long)last);
+    Refresh();
+    SetWindowTextW(g_status, msg.c_str());
+}
+
+static void AutoLogonForSelection() {
+    int ri = 0;
+    if (!SelectedRow(ri)) { SetWindowTextW(g_status, Tr(S_NO_SELECTION)); return; }
+    if (OpenAutoLogon(g_wnd, g_rows[ri].u.name)) Refresh();
+}
+
 static void DeleteSelected() {
+    if (SelectedRows().size() > 1) { SetWindowTextW(g_status, Tr(S_ONE_ONLY)); return; }
     int ri = 0;
     if (!SelectedRow(ri)) { SetWindowTextW(g_status, Tr(S_NO_SELECTION)); return; }
     const Row& r = g_rows[ri];
@@ -434,6 +491,45 @@ static void CreateNewUser() {
     }
 }
 
+// Русский — если язык системы русский; всё остальное — английский
+static int AutoLang() { return LOWORD(GetUserDefaultUILanguage()) == LANG_RUSSIAN ? 1 : 2; }
+
+static void SaveLangPref(int pref) {
+    IniBatch b;
+    b.Add(L"lang", pref);
+    b.Commit(L"ui");
+}
+
+// Смена языка требует пересоздания всех окон: проще всего перезапустить себя.
+// Новый процесс наследует поднятые права, так что UAC второй раз не спрашивает.
+static void ChangeLang(int pref) {
+    int resolved = pref == 0 ? AutoLang() : pref;
+    if (resolved == CurLang()) { SaveLangPref(pref); return; }
+    std::wstring q = Tr(S_LANG_RESTART);
+    if (pref == 0) q += L"\r\n\r\n" + std::wstring(Tr(S_LANG_TIP_AUTO));
+    const wchar_t* name = resolved == 1 ? Tr(S_LANG_RU) : Tr(S_LANG_EN);
+    if (MessageBoxW(g_wnd, q.c_str(), Fmt(S_LANG_SET, name).c_str(), MB_YESNO | MB_ICONQUESTION) != IDYES)
+        return;
+    SaveLangPref(pref);
+    wchar_t path[MAX_PATH * 2] = L"";
+    GetModuleFileNameW(nullptr, path, (DWORD)(sizeof(path) / sizeof(path[0])));
+    std::wstring cmd = L"\"" + std::wstring(path) + L"\"";
+    STARTUPINFOW si = {};
+    si.cb = sizeof(si);
+    si.wShowWindow = SW_SHOWNORMAL;
+    si.dwFlags = STARTF_USESHOWWINDOW;
+    PROCESS_INFORMATION pi = {};
+    if (!CreateProcessW(path, &cmd[0], nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
+        DWORD e = GetLastError();
+        MessageBoxW(g_wnd, Fmt(S_LANG_RESTART_NO, NetErrText(e).c_str(), (unsigned long)e).c_str(),
+                    Tr(S_ERR_TITLE), MB_ICONERROR);
+        return;
+    }
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    DestroyWindow(g_wnd);   // WM_DESTROY закрывает приложение
+}
+
 static void ShowContextMenu(POINT ptScreen) {
     int ri = 0;
     bool have = SelectedRow(ri);
@@ -442,7 +538,19 @@ static void ShowContextMenu(POINT ptScreen) {
         AppendMenuW(m, MF_STRING, IDM_DETAILS, Tr(S_CTX_DETAILS));
         AppendMenuW(m, MF_STRING, IDM_PROPS, Tr(S_CTX_PROPS));
         AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-        AppendMenuW(m, MF_STRING, IDM_DELETE, Tr(S_CTX_DELETE));
+        std::vector<int> sel = SelectedRows();
+        int n = (int)sel.size();
+        const bool single = n == 1;
+        const Row& r = g_rows[sel.empty() ? 0 : sel[0]];
+        AppendMenuW(m, MF_STRING, IDM_HIDE,
+                    Fmt(single ? S_CTX_HIDE : S_CTX_HIDE_N, n).c_str());
+        AppendMenuW(m, MF_STRING, IDM_UNHIDE,
+                    Fmt(single ? S_CTX_UNHIDE : S_CTX_UNHIDE_N, n).c_str());
+        AppendMenuW(m, MF_STRING, IDM_AL, Tr(S_CTX_AL));
+        AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+        UINT delFlags = single ? MF_STRING : MF_STRING | MF_GRAYED;
+        (void)r;
+        AppendMenuW(m, delFlags, IDM_DELETE, Tr(S_CTX_DELETE));
     } else {
         AppendMenuW(m, MF_STRING, IDM_REFRESH, Tr(S_CTX_REFRESH));
         AppendMenuW(m, MF_STRING, IDM_NEW, Tr(S_CTX_NEW));
@@ -488,7 +596,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         if (!g_font) g_font = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
         g_status = CreateWindowExW(0, STATUSCLASSNAMEW, L"", WS_CHILD | WS_VISIBLE, 0, 0, 0, 0, h, nullptr, nullptr, nullptr);
         g_list = CreateWindowExW(WS_EX_CLIENTEDGE, WC_LISTVIEWW, L"",
-                                 WS_CHILD | WS_VISIBLE | LVS_REPORT | LVS_SHOWSELALWAYS | LVS_SINGLESEL,
+                                 WS_CHILD | WS_VISIBLE | LVS_REPORT | LVS_SHOWSELALWAYS,   // множественное выделение — для пакетов
                                  0, 0, 0, 0, h, nullptr, nullptr, nullptr);
         ListView_SetExtendedListViewStyle(g_list,
             LVS_EX_FULLROWSELECT | LVS_EX_GRIDLINES | LVS_EX_DOUBLEBUFFER | LVS_EX_HEADERDRAGDROP);
@@ -618,6 +726,13 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         case IDM_PROPS: ShowProps(); break;
         case IDM_NEW: CreateNewUser(); break;
         case IDM_DELETE: DeleteSelected(); break;
+        case IDM_HIDE: SetHiddenForSelection(true); break;
+        case IDM_UNHIDE: SetHiddenForSelection(false); break;
+        case IDM_AL: AutoLogonForSelection(); break;
+        case IDM_CODES: MessageBoxW(h, FailureGlossary().c_str(), Tr(S_FAIL_TITLE), MB_OK | MB_ICONINFORMATION); break;
+        case IDM_LANG_AUTO: ChangeLang(0); break;
+        case IDM_LANG_RU: ChangeLang(1); break;
+        case IDM_LANG_EN: ChangeLang(2); break;
         case BTN_REFRESH: Refresh(); break;
         case BTN_NEW: CreateNewUser(); break;
         case IDM_ABOUT: MessageBoxW(h, Tr(S_ABOUT_TEXT), Tr(S_MENU_ABOUT), MB_ICONINFORMATION); break;
@@ -643,6 +758,8 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
 }
 
 int WINAPI WinMain(HINSTANCE hi, HINSTANCE, LPSTR, int show) {
+    const int langPref = IniGetInt(L"ui", L"lang", 0);
+    SetLang(langPref == 0 ? AutoLang() : (langPref == 1 ? 1 : 2));
     INITCOMMONCONTROLSEX ic = {sizeof(ic), ICC_LISTVIEW_CLASSES | ICC_BAR_CLASSES};
     InitCommonControlsEx(&ic);
     EnableSecurityPrivilege();   // нужно для чтения журнала Security и политики аудита
@@ -659,6 +776,11 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE, LPSTR, int show) {
     RegisterClassExW(&wc);
 
     HMENU mb = CreateMenu(), mf = CreatePopupMenu(), mu = CreatePopupMenu(), mh = CreatePopupMenu();
+    HMENU ml = CreatePopupMenu();
+    AppendMenuW(ml, MF_STRING, IDM_LANG_AUTO, Tr(S_LANG_AUTO));
+    AppendMenuW(ml, MF_STRING, IDM_LANG_RU, Tr(S_LANG_RU));
+    AppendMenuW(ml, MF_STRING, IDM_LANG_EN, Tr(S_LANG_EN));
+    CheckMenuItem(ml, (UINT)(IDM_LANG_AUTO + langPref), MF_BYCOMMAND | MF_CHECKED);
     AppendMenuW(mf, MF_STRING, IDM_REFRESH, Tr(S_MENU_REFRESH));
     AppendMenuW(mf, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(mf, MF_STRING, IDM_EXIT, Tr(S_MENU_EXIT));
@@ -666,11 +788,19 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE, LPSTR, int show) {
     AppendMenuW(mu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(mu, MF_STRING, IDM_DETAILS, Tr(S_MENU_DETAILS));
     AppendMenuW(mu, MF_STRING, IDM_PROPS, Tr(S_MENU_PROPS));
+    AppendMenuW(mu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(mu, MF_STRING, IDM_HIDE, Tr(S_CTX_HIDE));
+    AppendMenuW(mu, MF_STRING, IDM_UNHIDE, Tr(S_CTX_UNHIDE));
+    AppendMenuW(mu, MF_STRING, IDM_AL, Tr(S_MENU_AL));
+    AppendMenuW(mu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(mu, MF_STRING, IDM_DELETE, Tr(S_MENU_DELETE));
+    AppendMenuW(mh, MF_STRING, IDM_CODES, Tr(S_FAIL_TITLE));
+    AppendMenuW(mh, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(mh, MF_STRING, IDM_ABOUT, Tr(S_MENU_ABOUT));
     AppendMenuW(mb, MF_POPUP, (UINT_PTR)mf, Tr(S_MENU_FILE));
     AppendMenuW(mb, MF_POPUP, (UINT_PTR)mu, Tr(S_MENU_USER));
     AppendMenuW(mb, MF_POPUP, (UINT_PTR)mh, Tr(S_MENU_HELP));
+    AppendMenuW(mb, MF_POPUP, (UINT_PTR)ml, Fmt(S_LANG_SET, CurLang() == 1 ? Tr(S_LANG_RU) : Tr(S_LANG_EN)).c_str());
 
     int x = IniGetInt(kSec, L"x", 0x7FFFFFFF), y = IniGetInt(kSec, L"y", 0x7FFFFFFF);
     int w = IniGetInt(kSec, L"w", 0), hgt = IniGetInt(kSec, L"h", 0);

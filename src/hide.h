@@ -8,6 +8,7 @@
 #include <windows.h>
 
 #include <string>
+#include <vector>
 
 #include "patch.h"
 
@@ -19,6 +20,9 @@ HideVal QueryHideValue(const std::wstring& user);
 // программы. err — код последнего отказа; false, если не удалось ни в один вид.
 bool SetHideHidden(const std::wstring& user, DWORD& err);
 bool ClearHideValue(const std::wstring& user, DWORD& err);
+
+// Все учётные записи со значением 0 (список для колонки и пакетных операций).
+std::vector<std::wstring> HiddenAccounts();
 
 // Перенос значения на новое имя после переименования учётки.
 bool MoveHideValue(const std::wstring& from, const std::wstring& to, DWORD& err);

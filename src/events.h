@@ -6,9 +6,11 @@
 
 struct LogEvent {
     ULONGLONG ft = 0;          // время события, FILETIME (UTC)
-    int id = 0;                // 4624 / 4625 / 4634 / 4647
+    int id = 0;                // 4624 / 4625 / 4634 / 4647 / 4720 … 4781
     int logonType = -1;
     std::wstring user, domain, logonId, ip, workstation, process, status, subStatus;
+    // события управления учётной записью (4720…4781): кто изменил и что именно
+    std::wstring subject, oldName, newName;
     ULONGLONG durationSec = 0; // для входа — до найденного выхода
     bool hasDuration = false;
 };

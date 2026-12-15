@@ -8,6 +8,8 @@
 #include "detail.h"
 #include "events.h"
 #include "created.h"
+#include "autologon.h"
+#include "hide.h"
 
 #define WM_APP_DONE     (WM_APP + 1)
 #define WM_APP_PROGRESS (WM_APP + 2)
@@ -17,8 +19,8 @@ enum DCol { DC_TIME, DC_EVENT, DC_LTYPE, DC_ORIGIN, DC_IP, DC_WS, DC_PROC, DC_DU
 static const StrId kColIds[DC_COUNT] = {S_H_TIME, S_H_EVENT, S_H_LTYPE, S_H_ORIGIN, S_H_IP,
                                         S_H_WS, S_H_PROC, S_H_DUR, S_H_DETAILS};
 static const int kColW[DC_COUNT] = {150, 190, 170, 130, 120, 120, 120, 90, 200};
-static const StrId kChkIds[4] = {S_DET_F_LOGON, S_DET_F_LOGOFF, S_DET_F_FAIL, S_DET_F_HIDENET};
-static const int kChkDef[4] = {1, 1, 1, 0};
+static const StrId kChkIds[5] = {S_DET_F_LOGON, S_DET_F_LOGOFF, S_DET_F_FAIL, S_DET_F_HIDENET, S_DET_F_ACCT};
+static const int kChkDef[5] = {1, 1, 1, 0, 1};
 static const wchar_t* kClass = L"WuaDetailWnd";
 static const wchar_t* kSec = L"detail";
 
@@ -33,7 +35,7 @@ struct Ctx {
 static void Release(Ctx* c) { if (InterlockedDecrement(&c->refs) == 0) delete c; }
 
 struct DState {
-    HWND hwnd = nullptr, info = nullptr, chk[4] = {}, btnRefresh = nullptr, btnAudit = nullptr,
+    HWND hwnd = nullptr, info = nullptr, chk[5] = {}, btnRefresh = nullptr, btnAudit = nullptr,
          list = nullptr, status = nullptr;
     UserInfo user;
     int infoLines = 1;
@@ -79,15 +81,42 @@ static std::wstring OriginName(const LogEvent& e) {
     return Tr(S_OR_LOCAL);
 }
 
-static std::wstring FailureReason(const LogEvent& e) {
+// Коды причины отказа из Status/Sub Status события 4625 (NTSTATUS).
+struct FailCode { const wchar_t* code; StrId what, advice; };
+static const FailCode kFailCodes[] = {
+    {L"0xc000006a", S_FR_6A,   S_FRA_6A},   {L"0xc000006d", S_FR_6D,   S_FRA_6D},
+    {L"0xc0000064", S_FR_64,   S_FRA_64},   {L"0xc0000065", S_FR_65,   S_FRA_65},
+    {L"0xc0000234", S_FR_234,  S_FRA_234},  {L"0xc0000072", S_FR_72,   S_FRA_72},
+    {L"0xc0000071", S_FR_71,   S_FRA_71},   {L"0xc000006f", S_FR_6F,   S_FRA_6F},
+    {L"0xc0000070", S_FR_70,   S_FRA_70},   {L"0xc000006e", S_FR_6E,   S_FRA_6E},
+    {L"0xc0000193", S_FR_193,  S_FRA_193},  {L"0xc0000224", S_FR_224,  S_FRA_224},
+    {L"0xc000015b", S_FR_15B,  S_FRA_15B},  {L"0xc000005e", S_FR_5E,   S_FRA_5E},
+};
+
+static std::wstring FailureCode(const LogEvent& e) {
     std::wstring c = (!e.subStatus.empty() && _wcsicmp(e.subStatus.c_str(), L"0x0") != 0) ? e.subStatus : e.status;
-    static const struct { const wchar_t* code; StrId id; } t[] = {
-        {L"0xc000006a", S_FR_BADPW},   {L"0xc0000064", S_FR_NOUSER}, {L"0xc0000234", S_FR_LOCKED},
-        {L"0xc0000072", S_FR_DISABLED}, {L"0xc000006f", S_FR_HOURS},  {L"0xc0000070", S_FR_WS},
-        {L"0xc0000071", S_FR_PWEXP},   {L"0xc0000193", S_FR_ACCEXP}, {L"0xc0000224", S_FR_MUSTCHG},
-        {L"0xc000006d", S_FR_BADPW}};  // 0xC000006D «ошибка входа» — чаще всего неверные данные
-    for (auto& x : t) if (_wcsicmp(c.c_str(), x.code) == 0) return Tr(x.id);
-    return c.empty() ? L"" : Fmt(S_FR_CODE, c.c_str());
+    if (c.empty()) return L"";
+    if (!c.empty()) CharLowerBuffW(&c[0], (DWORD)c.size());
+    return c;
+}
+
+static std::wstring FailureReason(const LogEvent& e) {
+    std::wstring c = FailureCode(e);
+    if (c.empty()) return L"";
+    for (size_t i = 0; i < sizeof(kFailCodes) / sizeof(kFailCodes[0]); ++i)
+        if (c == kFailCodes[i].code) return Tr(kFailCodes[i].what);
+    return Fmt(S_FR_CODE, c.c_str());
+}
+
+// Справочник для меню «Справка → Коды отказа входа»
+std::wstring FailureGlossary() {
+    std::wstring t = std::wstring(Tr(S_FAIL_INTRO)) + L"\r\n\r\n";
+    for (size_t i = 0; i < sizeof(kFailCodes) / sizeof(kFailCodes[0]); ++i) {
+        std::wstring line = std::wstring(kFailCodes[i].code) + L" — " + Tr(kFailCodes[i].what) + L".";
+        t += line + L"\r\n   " + std::wstring(Tr(kFailCodes[i].advice)) + L"\r\n\r\n";
+    }
+    t += Tr(S_ACCT_LOCALNOTE);
+    return t;
 }
 
 static void BuildCells(const LogEvent& e, std::array<std::wstring, DC_COUNT>& c) {
@@ -97,15 +126,27 @@ static void BuildCells(const LogEvent& e, std::array<std::wstring, DC_COUNT>& c)
     case 4634: c[DC_EVENT] = Tr(S_EV_LOGOFF); break;
     case 4647: c[DC_EVENT] = Tr(S_EV_LOGOFF_USER); break;
     case 4625: c[DC_EVENT] = Tr(S_EV_FAIL); break;
+    case 4720: c[DC_EVENT] = Tr(S_EV_CREATED); break;
+    case 4722: c[DC_EVENT] = Tr(S_EV_ENABLED); break;
+    case 4725: c[DC_EVENT] = Tr(S_EV_DISABLED); break;
+    case 4726: c[DC_EVENT] = Tr(S_EV_DELETED); break;
+    case 4723: c[DC_EVENT] = Tr(S_EV_PWDSELF); break;
+    case 4724: c[DC_EVENT] = Tr(S_EV_PWDRESET); break;
+    case 4738: c[DC_EVENT] = Tr(S_EV_CHANGED); break;
+    case 4740: c[DC_EVENT] = Tr(S_EV_LOCKED); break;
+    case 4767: c[DC_EVENT] = Tr(S_EV_UNLOCKED); break;
+    case 4781: c[DC_EVENT] = Tr(S_EV_RENAMED); break;
     }
     if (e.logonType >= 0) c[DC_LTYPE] = LogonTypeName(e.logonType);
     c[DC_ORIGIN] = OriginName(e);
+    if (e.logonType < 0 && !e.subject.empty()) c[DC_ORIGIN] = e.subject;   // управление учёткой — кто
     c[DC_IP] = IpMeaningful(e.ip) ? e.ip : L"";
     c[DC_WS] = (e.workstation == L"-") ? L"" : e.workstation;
     size_t sl = e.process.find_last_of(L"\\/");
     c[DC_PROC] = (e.process == L"-") ? L"" : (sl == std::wstring::npos ? e.process : e.process.substr(sl + 1));
     if (e.hasDuration) c[DC_DUR] = FormatDuration(e.durationSec);
     if (e.id == 4625) c[DC_DETAILS] = FailureReason(e);
+    else if (e.id == 4781) c[DC_DETAILS] = Fmt(S_ACCT_FROM_TO, e.oldName.c_str(), e.newName.c_str());
     else if (!e.logonId.empty()) c[DC_DETAILS] = Fmt(S_SESSION_ID, e.logonId.c_str());
 }
 
@@ -121,7 +162,7 @@ static void SaveState(DState* s) {
     b.Add(L"max", (wp.showCmd == SW_SHOWMAXIMIZED || (wp.flags & WPF_RESTORETOMAXIMIZED)) ? 1 : 0);
     b.Add(L"sortcol", s->sortCol);
     b.Add(L"sortasc", s->sortAsc ? 1 : 0);
-    for (int i = 0; i < 4; ++i) {
+    for (int i = 0; i < 5; ++i) {
         wchar_t k[16]; swprintf(k, 16, L"f%d", i);
         b.Add(k, (int)(SendMessageW(s->chk[i], BM_GETCHECK, 0, 0) == BST_CHECKED));
     }
@@ -174,12 +215,16 @@ static void Repopulate(DState* s) {
     bool fLogoff = SendMessageW(s->chk[1], BM_GETCHECK, 0, 0) == BST_CHECKED;
     bool fFail = SendMessageW(s->chk[2], BM_GETCHECK, 0, 0) == BST_CHECKED;
     bool hideNet = SendMessageW(s->chk[3], BM_GETCHECK, 0, 0) == BST_CHECKED;
+    bool fAcct = SendMessageW(s->chk[4], BM_GETCHECK, 0, 0) == BST_CHECKED;
     SendMessageW(s->list, WM_SETREDRAW, FALSE, 0);
     ListView_DeleteAllItems(s->list);
     size_t shown = 0;
     for (size_t i = 0; i < s->events.size(); ++i) {
         const LogEvent& e = s->events[i];
-        bool ok = (e.id == 4624 && fLogon) || ((e.id == 4634 || e.id == 4647) && fLogoff) || (e.id == 4625 && fFail);
+        bool acct = e.id == 4720 || e.id == 4722 || e.id == 4723 || e.id == 4724 || e.id == 4725 ||
+                    e.id == 4726 || e.id == 4738 || e.id == 4740 || e.id == 4767 || e.id == 4781;
+        bool ok = (e.id == 4624 && fLogon) || ((e.id == 4634 || e.id == 4647) && fLogoff) ||
+                  (e.id == 4625 && fFail) || (acct && fAcct);
         if (ok && hideNet && e.logonType == 3) ok = false;
         if (!ok) continue;
         LVITEMW it = {};
@@ -293,6 +338,17 @@ static std::wstring BuildInfo(const UserInfo& u, const std::wstring& sessionLine
     t += L"\r\n" + std::wstring(Tr(S_INF_GROUPS)) + L": " + (g.empty() ? std::wstring(Tr(S_DASH)) : g);
     t += L"\r\n" + std::wstring(Tr(S_INF_SESSION)) + L": " + sessionLine;
     lines = 5;
+    // «как давно ставили пароль» берём из usri3_password_age: это секунды с последней смены
+    ULONGLONG now = 0;
+    GetSystemTimeAsFileTime(reinterpret_cast<FILETIME*>(&now));
+    ULONGLONG set = now - (ULONGLONG)u.passwordAgeSec * 10000000ULL;
+    t += L"\r\n" + Fmt(S_ACCT_PWDSET, FormatFileTime(set).c_str());
+    ++lines;
+    t += L"\r\n" + std::wstring(Tr(S_COL_HIDDEN)) + L": " +
+         (HiddenOf(QueryHideValue(u.name)) ? std::wstring(Tr(S_TXT_YES)) : std::wstring(Tr(S_TXT_DASH)));
+    ++lines;
+    t += L"\r\n" + AutoLogonLine(u.name);
+    ++lines;
     if (!u.comment.empty()) { t += L"\r\n" + std::wstring(Tr(S_INF_COMMENT)) + L": " + u.comment; ++lines; }
     return t;
 }
@@ -330,7 +386,7 @@ static LRESULT CALLBACK DetailProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             if (col.cx < 20) col.cx = kColW[c];
             SendMessageW(s->list, LVM_INSERTCOLUMNW, c, (LPARAM)&col);
         }
-        for (HWND c : {s->info, s->btnRefresh, s->btnAudit, s->status, s->list, s->chk[0], s->chk[1], s->chk[2], s->chk[3]})
+        for (HWND c : {s->info, s->btnRefresh, s->btnAudit, s->status, s->list, s->chk[0], s->chk[1], s->chk[2], s->chk[3], s->chk[4]})
             SendMessageW(c, WM_SETFONT, (WPARAM)g_font, TRUE);
         s->sortCol = IniGetInt(kSec, L"sortcol", DC_TIME);
         if (s->sortCol < 0 || s->sortCol >= DC_COUNT) s->sortCol = DC_TIME;
@@ -355,7 +411,7 @@ static LRESULT CALLBACK DetailProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_COMMAND:
         if (!s) return 0;
-        if (LOWORD(wp) >= ID_CHK0 && LOWORD(wp) < ID_CHK0 + 4) { Repopulate(s); ScheduleSave(s); }
+        if (LOWORD(wp) >= ID_CHK0 && LOWORD(wp) < ID_CHK0 + 5) { Repopulate(s); ScheduleSave(s); }
         else if (LOWORD(wp) == IDCANCEL) DestroyWindow(h);   // Esc закрывает окно
         else if (LOWORD(wp) == ID_REFRESH) { RefreshAudit(s); StartLoad(s); }
         else if (LOWORD(wp) == ID_AUDIT) {

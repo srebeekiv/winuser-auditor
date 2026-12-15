@@ -10,13 +10,13 @@
 
 #define WM_NU_QUIT (WM_APP + 32)
 
-enum { NU_NAME = 501, NU_FULL, NU_COMMENT, NU_NEVER, NU_PWD, NU_PWD2, NU_LIST = 520, NU_OK = 1, NU_CANCEL = 3 };
+enum { NU_NAME = 501, NU_FULL, NU_COMMENT, NU_NEVER, NU_HIDDEN, NU_PWD, NU_PWD2, NU_LIST = 520, NU_OK = 1, NU_CANCEL = 3 };
 static const wchar_t* kNuClass = L"WuaNewUserWnd";
 
 struct NuState {
     HWND hwnd = nullptr, lblName = nullptr, edName = nullptr, hint = nullptr;
     HWND lblFull = nullptr, edFull = nullptr, lblComment = nullptr, edComment = nullptr;
-    HWND cbNever = nullptr, lblPwd = nullptr, edPwd = nullptr, lblPwd2 = nullptr, edPwd2 = nullptr;
+    HWND cbNever = nullptr, cbHidden = nullptr, lblPwd = nullptr, edPwd = nullptr, lblPwd2 = nullptr, edPwd2 = nullptr;
     HWND lblGroups = nullptr, list = nullptr, status = nullptr, btnOk = nullptr, btnCancel = nullptr;
     std::vector<std::wstring> groups, taken;
     std::wstring created;
@@ -83,6 +83,7 @@ static void NuLayout(NuState* s) {
     MoveWindow(s->lblComment, pad, y, w, lh, TRUE);                   y += lh + 2;
     MoveWindow(s->edComment, pad, y, w, edh, TRUE);                   y += edh + gap;
     MoveWindow(s->cbNever, pad, y, w, cbh, TRUE);                     y += cbh + 2;
+    MoveWindow(s->cbHidden, pad, y, w, cbh, TRUE);                   y += cbh + 2;
     MoveWindow(s->lblPwd, pad, y, half, lh, TRUE);
     MoveWindow(s->lblPwd2, pad + half + gap, y, half, lh, TRUE);       y += lh + 2;
     MoveWindow(s->edPwd, pad, y, half, edh, TRUE);
@@ -99,6 +100,7 @@ static void NuCreate(NuState* s) {
     na.comment = NuGet(s->edComment);
     na.password = NuGet(s->edPwd);
     na.neverExpires = NuChecked(s->cbNever);
+    na.hidden = NuChecked(s->cbHidden);
     wchar_t bad = 0;
     NameErr e = CheckAccountName(na.name, &bad);
     if (e == NAME_BAD_CHAR) { SetWindowTextW(s->status, Fmt(S_EN_NAME_CHAR, bad).c_str()); return; }
@@ -156,6 +158,7 @@ static LRESULT CALLBACK NuProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         s->lblComment = NuMk(h, L"STATIC", Tr(S_PRP_COMMENT), SS_LEFT, 0, hi);
         s->edComment = NuMk(h, L"EDIT", L"", WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL, NU_COMMENT, hi);
         s->cbNever = NuMk(h, L"BUTTON", Tr(S_PRP_NEVER), BS_AUTOCHECKBOX | WS_TABSTOP, NU_NEVER, hi);
+        s->cbHidden = NuMk(h, L"BUTTON", Tr(S_PRP_HIDDEN), BS_AUTOCHECKBOX | WS_TABSTOP, NU_HIDDEN, hi);
         s->lblPwd = NuMk(h, L"STATIC", Tr(S_PRP_PWD), SS_LEFT, 0, hi);
         s->edPwd = NuMk(h, L"EDIT", L"", WS_BORDER | WS_TABSTOP | ES_PASSWORD | ES_AUTOHSCROLL, NU_PWD, hi);
         s->lblPwd2 = NuMk(h, L"STATIC", Tr(S_PRP_PWD_REPEAT), SS_LEFT, 0, hi);
@@ -175,7 +178,7 @@ static LRESULT CALLBACK NuProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         s->btnOk = NuMk(h, L"BUTTON", Tr(S_NEW_TITLE), BS_DEFPUSHBUTTON | WS_TABSTOP, NU_OK, hi);
         s->btnCancel = NuMk(h, L"BUTTON", Tr(S_PRP_CANCEL), BS_PUSHBUTTON | WS_TABSTOP, NU_CANCEL, hi);
         HWND all[] = { s->lblName, s->edName, s->hint, s->lblFull, s->edFull, s->lblComment, s->edComment,
-                       s->cbNever, s->lblPwd, s->edPwd, s->lblPwd2, s->edPwd2, s->lblGroups, s->list,
+                       s->cbNever, s->cbHidden, s->lblPwd, s->edPwd, s->lblPwd2, s->edPwd2, s->lblGroups, s->list,
                        s->status, s->btnOk, s->btnCancel };
         for (size_t i = 0; i < sizeof(all) / sizeof(all[0]); ++i) SendMessageW(all[i], WM_SETFONT, (WPARAM)g_font, TRUE);
         for (size_t i = 0; i < s->groups.size(); ++i) {
@@ -194,7 +197,7 @@ static LRESULT CALLBACK NuProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_GETMINMAXINFO: {
         MINMAXINFO* m = reinterpret_cast<MINMAXINFO*>(lp);
         m->ptMinTrackSize.x = 470;
-        m->ptMinTrackSize.y = 520;
+        m->ptMinTrackSize.y = 548;
         return 0;
     }
     case WM_COMMAND:
@@ -246,7 +249,7 @@ bool OpenNewUser(HWND owner, const std::vector<std::wstring>& otherUsers, std::w
     GetWindowRect(owner, &orc);
     HWND wnd = CreateWindowExW(WS_EX_DLGMODALFRAME, kNuClass, Tr(S_NEW_TITLE),
                                WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_MINIMIZEBOX,
-                               orc.left + 60, orc.top + 40, 580, 620, owner, nullptr, hi, &st);
+                               orc.left + 60, orc.top + 40, 580, 648, owner, nullptr, hi, &st);
     if (!wnd) return false;
     ShowWindow(wnd, SW_SHOW);
     UpdateWindow(wnd);

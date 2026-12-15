@@ -19,6 +19,7 @@ bool ApplyPatch(const std::wstring& account, const std::wstring& sid, const Patc
 struct NewAccount {
     std::wstring name, fullName, comment, password;
     bool neverExpires = false;
+    bool hidden = false;      // не показывать на экране входа (UserList := 0)
     std::vector<std::wstring> groups;
 };
 
