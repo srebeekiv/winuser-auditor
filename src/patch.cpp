@@ -26,6 +26,13 @@ static std::wstring Lower(std::wstring s) {
     return s;
 }
 
+bool HiddenOf(HideVal v) { return v == HV_ZERO; }
+
+int HideOp(bool current, bool want) {
+    if (current == want) return -1;
+    return want ? OP_HIDE_SET : OP_HIDE_DEL;
+}
+
 bool NameTaken(const std::wstring& name, const std::vector<std::wstring>& taken) {
     std::wstring n = Lower(name);
     for (size_t i = 0; i < taken.size(); ++i)
@@ -60,9 +67,14 @@ Patch BuildPatch(const Current& c, const Desired& d) {
     if (d.comment != c.comment) {
         PatchItem it; it.op = OP_COMMENT; it.value = d.comment; p.push_back(it);
     }
+    int hide = HideOp(c.hidden, d.hidden);
     unsigned long nf = MergeFlags(c.flags, d);
     if (nf != c.flags) {
         PatchItem it; it.op = OP_FLAGS; it.flags = nf; it.flagsOld = c.flags; p.push_back(it);
+    }
+    // отметку «скрыта» ставим/снимаем по СТАРОМУ имени — значение реестра ищется по нему
+    if (hide >= 0) {
+        PatchItem it; it.op = hide; p.push_back(it);
     }
     if (d.wantPassword && !d.pwd1.empty() && d.pwd1 == d.pwd2) {
         PatchItem it; it.op = OP_PASSWORD; it.value = d.pwd1; p.push_back(it);
@@ -83,6 +95,10 @@ Patch BuildPatch(const Current& c, const Desired& d) {
             p.push_back(r);
             break;
         }
+    }
+    // если учётка остаётся скрытой, значение UserList должно переехать на новое имя
+    if (Lower(d.name) != Lower(c.name) && d.hidden) {
+        PatchItem it; it.op = OP_HIDE_MOVE; it.value = d.name; p.push_back(it);
     }
     return p;
 }

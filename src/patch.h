@@ -21,7 +21,10 @@ enum Op {
     OP_FLAGS,         // flags — итоговые UF_*
     OP_PASSWORD,      // value — новый пароль
     OP_GROUP_ADD,     // group
-    OP_GROUP_DEL      // group
+    OP_GROUP_DEL,     // group
+    OP_HIDE_SET,      // Winlogon\SpecialAccounts\UserList := 0 (не показывать на экране входа)
+    OP_HIDE_DEL,      // значение UserList удаляется (учётка снова видна)
+    OP_HIDE_MOVE      // value — новое имя: перенести отметку «скрыта» после переименования
 };
 
 struct PatchItem {
@@ -38,6 +41,7 @@ struct Current {
     std::wstring name, fullName, comment;
     unsigned long flags = 0;
     std::vector<std::wstring> groups;
+    bool hidden = false;      // состояние UserList на момент открытия диалога
 };
 
 struct Desired {
@@ -50,7 +54,15 @@ struct Desired {
     bool wantPassword = false; // чекбокс «установить новый пароль»
     std::wstring pwd1, pwd2;
     std::vector<std::wstring> groups;   // отмеченные в списке группы
+    bool hidden = false;       // чекбокс «не показывать на экране входа»
 };
+
+// Что лежит в HKLM\...\Winlogon\SpecialAccounts\UserList под именем учётки.
+// Значение DWORD 0 прячет учётку с экрана входа; единица или отсутствие значения — показывать.
+enum HideVal { HV_NONE = 0, HV_ONE, HV_ZERO, HV_OTHER };
+bool HiddenOf(HideVal v);
+// Что сделать с значением: -1 — ничего, иначе OP_HIDE_SET / OP_HIDE_DEL
+int HideOp(bool current, bool want);
 
 enum NameErr { NAME_OK = 0, NAME_EMPTY, NAME_TOO_LONG, NAME_BAD_CHAR, NAME_TRAILING_DOT, NAME_SPACE_EDGE,
                NAME_TAKEN };

@@ -1,4 +1,5 @@
 #include "props.h"
+#include "hide.h"
 #include <commctrl.h>
 #include <lm.h>
 #include <algorithm>
@@ -11,7 +12,7 @@
 #define WM_PROPS_QUIT (WM_APP + 31)
 
 enum {
-    ID_NAME = 201, ID_FULL, ID_COMMENT, ID_DISABLE, ID_UNLOCK, ID_NEVER, ID_PWDON, ID_PWD1, ID_PWD2,
+    ID_NAME = 201, ID_FULL, ID_COMMENT, ID_DISABLE, ID_UNLOCK, ID_NEVER, ID_HIDDEN, ID_PWDON, ID_PWD1, ID_PWD2,
     ID_LIST = 400, ID_OK = 1, ID_CANCEL = 3      // IDOK==1, IDCANCEL==2 — свои id не совпадаем
 };
 static const wchar_t* kClass = L"WuaPropsWnd";
@@ -19,7 +20,8 @@ static const wchar_t* kClass = L"WuaPropsWnd";
 struct PState {
     HWND hwnd = nullptr, lblName = nullptr, edName = nullptr, hint = nullptr;
     HWND lblFull = nullptr, edFull = nullptr, lblComment = nullptr, edComment = nullptr;
-    HWND cbDisable = nullptr, cbUnlock = nullptr, cbNever = nullptr, cbPwdOn = nullptr;
+    HWND cbDisable = nullptr, cbUnlock = nullptr, cbNever = nullptr, cbHidden = nullptr,
+         cbPwdOn = nullptr;
     HWND lblPwd = nullptr, edPwd1 = nullptr, lblPwd2 = nullptr, edPwd2 = nullptr;
     HWND lblGroups = nullptr, list = nullptr, status = nullptr, btnOk = nullptr, btnCancel = nullptr;
     Current cur;
@@ -87,6 +89,7 @@ static Desired Collect(PState* s) {
     d.disable = Checked(s->cbDisable);
     d.unlock = Checked(s->cbUnlock);
     d.neverExpires = Checked(s->cbNever);
+    d.hidden = Checked(s->cbHidden);
     d.wantPassword = Checked(s->cbPwdOn);
     d.pwd1 = GetText(s->edPwd1);
     d.pwd2 = GetText(s->edPwd2);
@@ -111,6 +114,9 @@ static StrId OpLabel(int op) {
     case OP_FLAGS: return S_OP_FLAGS;
     case OP_PASSWORD: return S_OP_PASSWORD;
     case OP_GROUP_ADD: return S_OP_GROUP_ADD;
+    case OP_HIDE_SET: return S_OP_HIDE_SET;
+    case OP_HIDE_DEL: return S_OP_HIDE_DEL;
+    case OP_HIDE_MOVE: return S_OP_HIDE_MOVE;
     default: return S_OP_GROUP_DEL;
     }
 }
@@ -127,6 +133,9 @@ static std::wstring Preview(const Patch& p, const PState* s) {
         case OP_PASSWORD: line = Tr(S_PRJ_PASSWORD); break;
         case OP_GROUP_ADD: line = Fmt(S_PRJ_GROUP_ADD, it.group.c_str()); break;
         case OP_GROUP_DEL: line = Fmt(S_PRJ_GROUP_DEL, it.group.c_str()); break;
+        case OP_HIDE_SET: line = Tr(S_PRJ_HIDE_SET); break;
+        case OP_HIDE_DEL: line = Tr(S_PRJ_HIDE_DEL); break;
+        case OP_HIDE_MOVE: line = Fmt(S_PRJ_HIDE_MOVE, it.value.c_str()); break;
         case OP_FLAGS: {
             std::vector<std::wstring> f = FlagDiff(it.flagsOld, it.flags);
             for (size_t k = 0; k < f.size(); ++k) {
@@ -228,6 +237,7 @@ static void Layout(PState* s) {
     int uh = IsWindowVisible(s->cbUnlock) ? cbh + 2 : 0;
     MoveWindow(s->cbUnlock, pad, y, w, cbh, TRUE);                          y += uh;
     MoveWindow(s->cbNever, pad, y, w, cbh, TRUE);                           y += cbh + 2;
+    MoveWindow(s->cbHidden, pad, y, w, cbh, TRUE);                          y += cbh + 2;
     MoveWindow(s->cbPwdOn, pad, y, w, cbh, TRUE);                           y += cbh + 2;
     MoveWindow(s->lblPwd, pad, y, half, lh, TRUE);
     MoveWindow(s->lblPwd2, pad + half + gap, y, half, lh, TRUE);            y += lh + 2;
@@ -255,6 +265,7 @@ static LRESULT CALLBACK PropsProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         s->cbDisable = Mk(h, L"BUTTON", Tr(S_PRP_DISABLE), BS_AUTOCHECKBOX | WS_TABSTOP, ID_DISABLE, hi);
         s->cbUnlock = Mk(h, L"BUTTON", Tr(S_PRP_UNLOCK), BS_AUTOCHECKBOX | WS_TABSTOP, ID_UNLOCK, hi);
         s->cbNever = Mk(h, L"BUTTON", Tr(S_PRP_NEVER), BS_AUTOCHECKBOX | WS_TABSTOP, ID_NEVER, hi);
+        s->cbHidden = Mk(h, L"BUTTON", Tr(S_PRP_HIDDEN), BS_AUTOCHECKBOX | WS_TABSTOP, ID_HIDDEN, hi);
         s->cbPwdOn = Mk(h, L"BUTTON", Tr(S_PRP_PWD_SET), BS_AUTOCHECKBOX | WS_TABSTOP, ID_PWDON, hi);
         s->lblPwd = Mk(h, L"STATIC", Tr(S_PRP_PWD), SS_LEFT, 0, hi);
         s->edPwd1 = Mk(h, L"EDIT", L"", WS_BORDER | WS_TABSTOP | ES_PASSWORD | ES_AUTOHSCROLL, ID_PWD1, hi);
@@ -275,12 +286,13 @@ static LRESULT CALLBACK PropsProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         s->btnOk = Mk(h, L"BUTTON", Tr(S_PRP_APPLY), BS_DEFPUSHBUTTON | WS_TABSTOP, ID_OK, hi);
         s->btnCancel = Mk(h, L"BUTTON", Tr(S_PRP_CANCEL), BS_PUSHBUTTON | WS_TABSTOP, ID_CANCEL, hi);
         HWND all[] = { s->lblName, s->edName, s->hint, s->lblFull, s->edFull, s->lblComment, s->edComment,
-                       s->cbDisable, s->cbUnlock, s->cbNever, s->cbPwdOn, s->lblPwd, s->edPwd1, s->lblPwd2,
+                       s->cbDisable, s->cbUnlock, s->cbNever, s->cbHidden, s->cbPwdOn, s->lblPwd, s->edPwd1, s->lblPwd2,
                        s->edPwd2, s->lblGroups, s->list, s->status, s->btnOk, s->btnCancel };
         for (size_t i = 0; i < sizeof(all) / sizeof(all[0]); ++i) SendMessageW(all[i], WM_SETFONT, (WPARAM)g_font, TRUE);
         bool locked = (s->cur.flags & UF_LOCKOUT) != 0;
         SetCheck(s->cbDisable, (s->cur.flags & UF_ACCOUNTDISABLE) != 0);
         SetCheck(s->cbNever, (s->cur.flags & UF_DONT_EXPIRE_PASSWD) != 0);
+        SetCheck(s->cbHidden, s->cur.hidden);
         SetCheck(s->cbUnlock, locked);
         if (!locked) ShowWindow(s->cbUnlock, SW_HIDE);
         for (size_t i = 0; i < s->groups.size(); ++i) {
@@ -304,7 +316,7 @@ static LRESULT CALLBACK PropsProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_GETMINMAXINFO: {
         MINMAXINFO* m = reinterpret_cast<MINMAXINFO*>(lp);
         m->ptMinTrackSize.x = 470;
-        m->ptMinTrackSize.y = 540;
+        m->ptMinTrackSize.y = 574;
         return 0;
     }
     case WM_COMMAND:
@@ -362,6 +374,7 @@ bool OpenUserProps(HWND owner, const UserInfo& u, const std::vector<std::wstring
     st.cur.comment = u.comment;
     st.cur.flags = u.flags;
     st.cur.groups = u.groups;
+    st.cur.hidden = HiddenOf(QueryHideValue(u.name));
     st.sid = u.sid;
     st.taken = otherUsers;
     st.adminGroup = AdminGroupName();
@@ -377,7 +390,7 @@ bool OpenUserProps(HWND owner, const UserInfo& u, const std::vector<std::wstring
     GetWindowRect(owner, &orc);
     HWND wnd = CreateWindowExW(WS_EX_DLGMODALFRAME, kClass, Fmt(S_PRP_TITLE, u.name.c_str()).c_str(),
                                WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_MINIMIZEBOX,
-                               orc.left + 40, orc.top + 24, 580, 660, owner, nullptr, hi, &st);
+                               orc.left + 40, orc.top + 24, 580, 700, owner, nullptr, hi, &st);
     if (!wnd) return false;
     ShowWindow(wnd, SW_SHOW);
     UpdateWindow(wnd);

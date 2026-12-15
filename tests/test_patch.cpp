@@ -150,6 +150,47 @@ int main() {
     dis.groups = off.groups;
     dis.disable = true;
     CHECK(PatchRisky(BuildPatch(off, dis), off, W(L"Administrators")));  // отключение админа
+    // ---- скрытие на экране входа (Winlogon\\SpecialAccounts\\UserList) ----
+    CHECK(HiddenOf(HV_ZERO));
+    CHECK(!HiddenOf(HV_ONE));
+    CHECK(!HiddenOf(HV_NONE));
+    CHECK(!HiddenOf(HV_OTHER));
+    CHECK(HideOp(false, false) == -1);
+    CHECK(HideOp(true, true) == -1);
+    CHECK(HideOp(false, true) == OP_HIDE_SET);
+    CHECK(HideOp(true, false) == OP_HIDE_DEL);
+
+    Current hc = MakeCurrent();
+    Desired hd;
+    hd.name = hc.name; hd.fullName = hc.fullName; hd.comment = hc.comment; hd.groups = hc.groups;
+    CHECK(BuildPatch(hc, hd).empty());                     // состояние не меняли — пусто
+    hd.hidden = true;
+    Patch hp = BuildPatch(hc, hd);
+    CHECK(hp.size() == 1 && hp[0].op == OP_HIDE_SET);
+    hc.hidden = true; hd.hidden = false;
+    hp = BuildPatch(hc, hd);
+    CHECK(hp.size() == 1 && hp[0].op == OP_HIDE_DEL);
+
+    // переименование скрываемой учётки: отметку ставим по старому имени, перенос — после Rename
+    hc.hidden = false; hd.hidden = true; hd.name = W(L"Ivanov");
+    hp = BuildPatch(hc, hd);
+    int iRename = -1, iSet = -1, iMove = -1;
+    for (size_t i = 0; i < hp.size(); ++i) {
+        if (hp[i].op == OP_RENAME) iRename = (int)i;
+        if (hp[i].op == OP_HIDE_SET) iSet = (int)i;
+        if (hp[i].op == OP_HIDE_MOVE) iMove = (int)i;
+    }
+    CHECK(iSet >= 0 && iRename > iSet);
+    CHECK(iMove == (int)hp.size() - 1);
+    CHECK(hp[iMove].value == W(L"Ivanov"));
+    // переименование видимой учётки — переноса нет
+    hd.hidden = false;
+    hp = BuildPatch(hc, hd);
+    bool anyMove = false;
+    for (size_t i = 0; i < hp.size(); ++i) if (hp[i].op == OP_HIDE_MOVE) anyMove = true;
+    CHECK(!anyMove);
+    CHECK(hp.back().op == OP_RENAME);
+
     if (!fails) std::printf("OK\n");
     return fails ? 1 : 0;
 }

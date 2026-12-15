@@ -47,12 +47,17 @@ HICON AppIcon(BOOL small) {
 static HWND g_wnd, g_list, g_status;
 static HWND g_btnRefresh, g_btnNew, g_tip;
 
-// Кнопки системных оснасток: подпись — имя файла, тултип — «человеческое» имя оснастки
-struct Snap { const wchar_t* file; StrId tip; HWND btn; };
+// Кнопки системных оснасток: подпись — имя файла, тултип — «человеческое» имя оснастки.
+// host — процесс-оболочка снап-ина; запускаем её напрямую, а не через ShellExecute:
+// ассоциация .cpl/.msc в реестре под поднятыми правами и под WOW64 даёт SE_ERR_NOASSOC.
+struct Snap { const wchar_t* file; const wchar_t* host; StrId tip; HWND btn; };
 static Snap g_snaps[] = {
-    {L"gpedit.msc", S_TIP_GPEDIT, nullptr},   {L"compmgmt.msc", S_TIP_COMPMGMT, nullptr},
-    {L"secpol.msc", S_TIP_SECPOL, nullptr},   {L"sysdm.cpl", S_TIP_SYSDM, nullptr},
-    {L"appwiz.cpl", S_TIP_APPWIZ, nullptr},   {L"ncpa.cpl", S_TIP_NCPA, nullptr}
+    {L"gpedit.msc",   L"mmc.exe",     S_TIP_GPEDIT,    nullptr},
+    {L"compmgmt.msc", L"mmc.exe",     S_TIP_COMPMGMT,  nullptr},
+    {L"secpol.msc",   L"mmc.exe",     S_TIP_SECPOL,    nullptr},
+    {L"sysdm.cpl",    L"control.exe", S_TIP_SYSDM,     nullptr},
+    {L"appwiz.cpl",   L"control.exe", S_TIP_APPWIZ,    nullptr},
+    {L"ncpa.cpl",     L"control.exe", S_TIP_NCPA,      nullptr}
 };
 static const int kSnapCount = int(sizeof(g_snaps) / sizeof(g_snaps[0]));
 static std::vector<Row> g_rows;
@@ -332,11 +337,49 @@ static HWND MkBtn(HWND h, const wchar_t* text, int id, HINSTANCE hi) {
                            0, 0, 10, 10, h, (HMENU)(INT_PTR)id, hi, nullptr);
 }
 
-// Оснастка запускается отдельным процессом; отсутствие (Home-редакции) — не причина падать
-static void RunSnap(const wchar_t* file) {
-    HINSTANCE r = ShellExecuteW(g_wnd, L"open", file, nullptr, nullptr, SW_SHOWNORMAL);
-    if ((INT_PTR)r <= 32)
-        MessageBoxW(g_wnd, Fmt(S_SNAP_FAIL, file, (int)(INT_PTR)r).c_str(), Tr(S_ERR_TITLE), MB_ICONERROR);
+// Нативная системная папка. У 32-битного процесса на x64 System32 перенаправляется в
+// SysWOW64, а снап-ины и их 64-битные оболочки живут в настоящем System32: для WOW64
+// там есть виртуальный alias SysNative (XP x64/Vista и новее).
+static const std::wstring& SysDir() {
+    static std::wstring cached;
+    if (!cached.empty()) return cached;
+    wchar_t win[MAX_PATH] = L"";
+    std::wstring base = GetWindowsDirectoryW(win, MAX_PATH) ? std::wstring(win) : L"C:\\Windows";
+    BOOL wow = FALSE;
+    typedef BOOL(WINAPI* IsWowFn)(HANDLE, PBOOL);
+    IsWowFn isWow = reinterpret_cast<IsWowFn>(GetProcAddress(GetModuleHandleW(L"kernel32.dll"),
+                                                             "IsWow64Process"));
+    if (isWow) isWow(GetCurrentProcess(), &wow);
+    std::wstring dir = base + (wow ? L"\\SysNative\\" : L"\\System32\\");
+    if (GetFileAttributesW((dir + L"mmc.exe").c_str()) == INVALID_FILE_ATTRIBUTES)
+        dir = base + L"\\System32\\";
+    cached = dir;
+    return cached;
+}
+
+// Оснастка — отдельный процесс; её отсутствие (Home-редакции) не должно ронять программу
+static void RunSnap(const wchar_t* file, const wchar_t* host) {
+    const std::wstring& dir = SysDir();
+    std::wstring target = dir + file, exe = dir + host;
+    if (GetFileAttributesW(exe.c_str()) == INVALID_FILE_ATTRIBUTES ||
+        GetFileAttributesW(target.c_str()) == INVALID_FILE_ATTRIBUTES) {
+        MessageBoxW(g_wnd, Fmt(S_SNAP_MISSING, file, dir.c_str()).c_str(), Tr(S_ERR_TITLE), MB_ICONERROR);
+        return;
+    }
+    std::wstring cmd = L"\"" + exe + L"\" \"" + target + L"\"";
+    STARTUPINFOW si = {};
+    si.cb = sizeof(si);
+    si.wShowWindow = SW_SHOWNORMAL;
+    si.dwFlags = STARTF_USESHOWWINDOW;
+    PROCESS_INFORMATION pi = {};
+    if (!CreateProcessW(exe.c_str(), &cmd[0], nullptr, nullptr, FALSE, 0, nullptr, dir.c_str(), &si, &pi)) {
+        DWORD e = GetLastError();
+        MessageBoxW(g_wnd, Fmt(S_SNAP_FAIL, file, (unsigned long)e, NetErrText(e).c_str()).c_str(),
+                    Tr(S_ERR_TITLE), MB_ICONERROR);
+        return;
+    }
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
 }
 
 // строка под курсором/выбранная — с учётом сортировки списка
@@ -580,7 +623,8 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         case IDM_ABOUT: MessageBoxW(h, Tr(S_ABOUT_TEXT), Tr(S_MENU_ABOUT), MB_ICONINFORMATION); break;
         default: {
             int id = LOWORD(wp);
-            if (id >= BTN_SNAP && id < BTN_SNAP + kSnapCount) RunSnap(g_snaps[id - BTN_SNAP].file);
+            if (id >= BTN_SNAP && id < BTN_SNAP + kSnapCount)
+                RunSnap(g_snaps[id - BTN_SNAP].file, g_snaps[id - BTN_SNAP].host);
             break;
         }
         }

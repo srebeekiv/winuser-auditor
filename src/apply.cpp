@@ -1,4 +1,5 @@
 #include "apply.h"
+#include "hide.h"
 #include <lm.h>
 #include <sddl.h>
 #include <cstdio>
@@ -50,6 +51,9 @@ bool ApplyPatch(const std::wstring& account, const std::wstring& sid, const Patc
             ok = err == NERR_Success;
             break;
         }
+        case OP_HIDE_SET:   ok = SetHideHidden(account, err); break;
+        case OP_HIDE_DEL:   ok = ClearHideValue(account, err); break;
+        case OP_HIDE_MOVE:  ok = MoveHideValue(account, val, err); break;
         case OP_GROUP_ADD:
         case OP_GROUP_DEL:
             if (sid.empty()) { err = ERROR_NONE_MAPPED; ok = false; break; }
