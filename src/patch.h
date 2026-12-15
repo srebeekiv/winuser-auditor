@@ -1,0 +1,76 @@
+// План изменений учётной записи: проверка имени, сравнение «было/стало», список операций.
+// Файл без Win32 — его логика покрыта тестами (make test), применение — в src/apply.cpp.
+#pragma once
+#include <string>
+#include <vector>
+
+// Копии флагов UF_* из lm.h (тот же числовой ряд). apply.cpp сверяет их static_assert'ом.
+enum UfFlag {
+    UF_PASSWD_NOTREQD_ = 0x00000020,
+    UF_PASSWD_CANT_CHANGE_ = 0x00000040,
+    UF_ACCOUNTDISABLE_ = 0x00000002,
+    UF_LOCKOUT_ = 0x00000010,
+    UF_DONT_EXPIRE_PASSWD_ = 0x00010000
+};
+
+enum Op {
+    OP_RENAME,        // value — новое имя
+    OP_FULLNAME,      // value
+    OP_COMMENT,       // value
+    OP_FLAGS,         // flags — итоговые UF_*
+    OP_PASSWORD,      // value — новый пароль
+    OP_GROUP_ADD,     // group
+    OP_GROUP_DEL      // group
+};
+
+struct PatchItem {
+    int op = OP_RENAME;
+    std::wstring value;
+    std::wstring group;
+    unsigned long flags = 0;      // итоговые UF_* для OP_FLAGS
+    unsigned long flagsOld = 0;   // какие были
+};
+
+typedef std::vector<PatchItem> Patch;
+
+struct Current {
+    std::wstring name, fullName, comment;
+    unsigned long flags = 0;
+    std::vector<std::wstring> groups;
+};
+
+struct Desired {
+    std::wstring name;         // как в поле «имя» (может совпадать с текущим)
+    std::wstring fullName;
+    std::wstring comment;
+    bool disable = false;      // чекбокс «учётная запись отключена»
+    bool unlock = false;
+    bool neverExpires = false;
+    bool wantPassword = false; // чекбокс «установить новый пароль»
+    std::wstring pwd1, pwd2;
+    std::vector<std::wstring> groups;   // отмеченные в списке группы
+};
+
+enum NameErr { NAME_OK = 0, NAME_EMPTY, NAME_TOO_LONG, NAME_BAD_CHAR, NAME_TRAILING_DOT, NAME_SPACE_EDGE,
+               NAME_TAKEN };
+
+// Символ, запрещённый в имени учётной записи (см. remarks NetLocalGroupAddMembers/NetUserAdd).
+bool BadNameChar(wchar_t c);
+
+// Правила имени локальной учётки: до UNLEN (20) символов, без " / \ [ ] : | < > + = ; , ? *,
+// не с точкой на конце, не с пробелом по краям.
+NameErr CheckAccountName(const std::wstring& name, wchar_t* bad);
+bool NameTaken(const std::wstring& name, const std::vector<std::wstring>& taken);   // без учёта регистра
+
+// Итоговые UF_* по текущим флагам и желаемым переключателям.
+unsigned long MergeFlags(unsigned long current, const Desired& d);
+
+// Список операций в порядке применения. Имя меняется последним: до него все вызовы идут по старому имени.
+Patch BuildPatch(const Current& c, const Desired& d);
+
+// Какие биты UF_* изменились — ключи для строк предпросмотра:
+// "disable" "enable" "never" "expires" "unlock"
+std::vector<std::wstring> FlagDiff(unsigned long before, unsigned long after);
+
+// Отдельно про опасные операции: снятие администратора с последней учётки с правами админа и т.п.
+bool PatchRisky(const Patch& p, const Current& c, const std::wstring& adminGroup);

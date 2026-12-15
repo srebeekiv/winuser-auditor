@@ -12,6 +12,7 @@
 #include "detail.h"
 #include "events.h"
 #include "created.h"
+#include "props.h"
 #include "res.h"
 
 #define WM_APP_CREATED (WM_APP + 5)
@@ -44,7 +45,7 @@ static std::vector<Row> g_rows;
 static int g_sortCol = C_NAME;
 static bool g_sortAsc = true;
 
-enum { IDM_REFRESH = 101, IDM_EXIT, IDM_ABOUT, IDM_DETAILS, TIMER_SAVE = 1 };
+enum { IDM_REFRESH = 101, IDM_EXIT, IDM_ABOUT, IDM_DETAILS, IDM_PROPS, TIMER_SAVE = 1 };
 static const wchar_t* kSec = L"main";
 
 static std::wstring Join(const std::vector<std::wstring>& v, const wchar_t* sep) {
@@ -277,6 +278,21 @@ static void LoadColumnState() {
     g_sortAsc = IniGetInt(kSec, L"sortasc", 1) != 0;
 }
 
+// свойства выбранной строки (список может быть отсортирован — идём через lParam)
+static void ShowProps() {
+    int i = ListView_GetNextItem(g_list, -1, LVNI_SELECTED);
+    if (i < 0) return;
+    LVITEMW it = {};
+    it.mask = LVIF_PARAM;
+    it.iItem = i;
+    if (!SendMessageW(g_list, LVM_GETITEMW, 0, (LPARAM)&it)) return;
+    const Row& r = g_rows[it.lParam];
+    std::vector<std::wstring> others;
+    for (size_t k = 0; k < g_rows.size(); ++k)
+        if (g_rows[k].u.name != r.u.name) others.push_back(g_rows[k].u.name);
+    if (OpenUserProps(g_wnd, r.u, others)) Refresh();
+}
+
 static void ShowDetails(int lvIndex) {
     LVITEMW it = {};
     it.mask = LVIF_PARAM;
@@ -345,9 +361,12 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                 int i = reinterpret_cast<NMITEMACTIVATE*>(lp)->iItem;
                 if (i >= 0) ShowDetails(i);
             } else if (n->code == LVN_KEYDOWN) {
-                if (reinterpret_cast<NMLVKEYDOWN*>(lp)->wVKey == VK_RETURN) {
+                WORD k = reinterpret_cast<NMLVKEYDOWN*>(lp)->wVKey;
+                if (k == VK_RETURN) {
                     int i = ListView_GetNextItem(g_list, -1, LVNI_SELECTED);
                     if (i >= 0) ShowDetails(i);
+                } else if (k == VK_F4) {
+                    ShowProps();
                 }
             }
         } else if (n->hwndFrom == ListView_GetHeader(g_list) &&
@@ -366,6 +385,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             if (i >= 0) ShowDetails(i);
             break;
         }
+        case IDM_PROPS: ShowProps(); break;
         case IDM_ABOUT: MessageBoxW(h, Tr(S_ABOUT_TEXT), Tr(S_MENU_ABOUT), MB_ICONINFORMATION); break;
         }
         return 0;
@@ -403,6 +423,7 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE, LPSTR, int show) {
     AppendMenuW(mf, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(mf, MF_STRING, IDM_EXIT, Tr(S_MENU_EXIT));
     AppendMenuW(mu, MF_STRING, IDM_DETAILS, Tr(S_MENU_DETAILS));
+    AppendMenuW(mu, MF_STRING, IDM_PROPS, Tr(S_MENU_PROPS));
     AppendMenuW(mh, MF_STRING, IDM_ABOUT, Tr(S_MENU_ABOUT));
     AppendMenuW(mb, MF_POPUP, (UINT_PTR)mf, Tr(S_MENU_FILE));
     AppendMenuW(mb, MF_POPUP, (UINT_PTR)mu, Tr(S_MENU_USER));
@@ -420,8 +441,8 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE, LPSTR, int show) {
     ShowWindow(win, IniGetInt(kSec, L"max", 0) ? SW_SHOWMAXIMIZED : show);
     UpdateWindow(win);
 
-    ACCEL acc[] = {{FVIRTKEY, VK_F5, IDM_REFRESH}};
-    HACCEL ha = CreateAcceleratorTableW(acc, 1);
+    ACCEL acc[] = {{FVIRTKEY, VK_F5, IDM_REFRESH}, {FVIRTKEY, VK_F4, IDM_PROPS}};
+    HACCEL ha = CreateAcceleratorTableW(acc, 2);
     MSG m;
     while (GetMessageW(&m, nullptr, 0, 0) > 0) {
         if (TranslateAcceleratorW(win, ha, &m)) continue;

@@ -4,7 +4,7 @@ FLAGS   = -std=c++14 -Os -Wall -DUNICODE -D_UNICODE -DWINVER=0x0600 -D_WIN32_WIN
 VISTA   = -Wl,--major-os-version,6 -Wl,--minor-os-version,0 -Wl,--major-subsystem-version,6 -Wl,--minor-subsystem-version,0
 LDFLAGS = -mwindows -static -static-libgcc -static-libstdc++ -s $(VISTA)
 LIBS    = -lnetapi32 -lwtsapi32 -lwevtapi -lcomctl32 -lgdi32 -luser32 -ladvapi32
-SRC     = src/main.cpp src/users.cpp src/lang.cpp src/settings.cpp src/events.cpp src/detail.cpp src/created.cpp
+SRC     = src/main.cpp src/users.cpp src/lang.cpp src/settings.cpp src/events.cpp src/detail.cpp src/created.cpp src/patch.cpp src/apply.cpp src/props.cpp
 
 all: x86 x64
 
@@ -21,6 +21,7 @@ x64:
 test:
 	mkdir -p build
 	g++ -std=c++14 -Wall -Wextra tests/test_evparse.cpp -o build/test_evparse && build/test_evparse
+	g++ -std=c++14 -Wall -Wextra tests/test_patch.cpp src/patch.cpp -o build/test_patch && build/test_patch
 
 clean:
 	rm -rf build
