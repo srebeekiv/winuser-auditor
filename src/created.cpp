@@ -108,7 +108,7 @@ void LoadCreatedFromLog(const std::vector<AccountKey>& wants, volatile LONG* can
     if (wants.empty()) return;
     ComputerName();
     EVT_HANDLE q = EvtQuery(nullptr, L"Security", L"*[System[(EventID=4720)]]",
-                            EvtQueryChannelPath | EvtQueryReverseDirection | EvtQueryTolerantQuery);
+                            EvtQueryChannelPath | EvtQueryReverseDirection | EvtQueryTolerateQueryErrors);
     if (!q) { out.error = GetLastError(); return; }
 
     std::vector<wchar_t> buf(8192);
