@@ -79,7 +79,7 @@ jobs:
           sys.exit(rc)
           PY
 
-      - name: Проверка иконки в exe (RT_GROUP_ICON + размеры)
+      - name: Проверка ресурсов exe — иконка и встроенный хук Force EN
         run: |
           python3 - <<'PY'
           import glob, struct, sys
@@ -128,6 +128,26 @@ jobs:
               if len(icons) < 4:
                   print('::error::в exe только %d изображений иконки — нужны размеры 16/32/48/256 '
                         'для Vista, taskbar и Alt+Tab' % len(icons)); rc = 1
+              # RT_RCDATA 101/102: DLL-хук Force EN, вшита обе битности; id и размер не должны
+              # перепутаться — иначе 32-битный exe понесёт в цель 64-битную DLL и наоборот
+              hooks = res.get(10, [])
+              import os
+              need = {101: ('build/langhook-x86.dll', 0x14C), 102: ('build/langhook-x64.dll', 0x8664)}
+              for eid, lang, size in hooks:
+                  if eid not in need:
+                      continue
+                  f, mach = need[eid]
+                  real = os.path.getsize(f)
+                  head = open(f, 'rb').read(0x100)
+                  got = struct.unpack_from('<H', head, struct.unpack_from('<I', head, 0x3C)[0] + 4)[0]
+                  if size != real:
+                      print('::error::RCDATA %d: в exe %d байт, на диске %s %d' % (eid, size, f, real)); rc = 1
+                  if got != mach:
+                      print('::error::RCDATA %d: хук %s имеет machine 0x%04X, ожидался 0x%04X'
+                            % (eid, f, got, mach)); rc = 1
+              if len(hooks) < 2:
+                  print('::error::в exe нет RCDATA 101/102 — хук Force EN не встроен, '
+                        'проверьте src/app.rc и зависимости в Makefile'); rc = 1
           sys.exit(rc)
           PY
 

@@ -22,7 +22,7 @@
   X(MENU_DETAILS, L"Details and logon history\tEnter") \
   X(MENU_HELP, L"Help") \
   X(MENU_ABOUT, L"About") \
-  X(ABOUT_TEXT, L"WinUser Auditor\nPortable auditor of local Windows accounts.\nhttps://github.com/srebeekiv/winuser-auditor") \
+  X(ABOUT_TEXT, L"Winuser-Auditor\nPortable auditor of local Windows accounts.\nhttps://github.com/srebeekiv/winuser-auditor") \
   X(ERR_TITLE, L"Error") \
   X(ERR_ENUM, L"Failed to enumerate users (NetUserEnum, code %lu).") \
   X(ACCT_ENABLED, L"Enabled") \
@@ -292,6 +292,13 @@
   X(TIP_SECPOL, L"Local Security Policy — passwords, lockout, auditing (secpol.msc)") \
   X(TIP_SYSDM, L"System Properties — computer name, remote desktop, environment variables (sysdm.cpl)") \
   X(TIP_APPWIZ, L"Programs and Features — install and uninstall software (appwiz.cpl)") \
-  X(TIP_NCPA, L"Network Connections — adapters and their settings (ncpa.cpl)")
+  X(TIP_NCPA, L"Network Connections — adapters and their settings (ncpa.cpl)") \
+  X(TIP_FORCE_EN, L"Windows snap-ins will start with an English user interface: the process is created suspended, gets SetProcessPreferredUILanguages=en-US and only then runs. English (en-US) language resources must be installed. Built-in group names in this program are shown in English too (Администраторы -> Administrators), while changes still use their real names.") \
+  X(SNAP_EN_RES, L"No English resources for %ls found in %ls — the snap-in will open in the system language") \
+  X(SNAP_EN_OK, L"%ls: English user interface applied") \
+  X(SNAP_EN_FAIL, L"Force EN did not apply (stage %ls, code %lu) — the snap-in opened in the system language") \
+  X(CTX_ST_DISABLED, L"Account is disabled") \
+  X(CTX_ST_NEVER, L"Password never expires") \
+  X(CTX_ST_LOCKED, L"Account is locked out")
 
 #endif

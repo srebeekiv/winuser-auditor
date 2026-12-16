@@ -1,4 +1,5 @@
 #include "props.h"
+#include "wellknown.h"
 #include "hide.h"
 #include <commctrl.h>
 #include <lm.h>
@@ -131,8 +132,9 @@ static std::wstring Preview(const Patch& p, const PState* s) {
         case OP_FULLNAME: line = Fmt(S_PRJ_FULLNAME, it.value.c_str()); break;
         case OP_COMMENT:  line = Fmt(S_PRJ_COMMENT, it.value.c_str()); break;
         case OP_PASSWORD: line = Tr(S_PRJ_PASSWORD); break;
-        case OP_GROUP_ADD: line = Fmt(S_PRJ_GROUP_ADD, it.group.c_str()); break;
-        case OP_GROUP_DEL: line = Fmt(S_PRJ_GROUP_DEL, it.group.c_str()); break;
+        // в Force EN показываем английское имя, но рядом настоящее: применяется именно оно
+        case OP_GROUP_ADD: line = Fmt(S_PRJ_GROUP_ADD, DisplayNamePair(it.group).c_str()); break;
+        case OP_GROUP_DEL: line = Fmt(S_PRJ_GROUP_DEL, DisplayNamePair(it.group).c_str()); break;
         case OP_HIDE_SET: line = Tr(S_PRJ_HIDE_SET); break;
         case OP_HIDE_DEL: line = Tr(S_PRJ_HIDE_DEL); break;
         case OP_HIDE_MOVE: line = Fmt(S_PRJ_HIDE_MOVE, it.value.c_str()); break;
@@ -296,10 +298,11 @@ static LRESULT CALLBACK PropsProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         SetCheck(s->cbUnlock, locked);
         if (!locked) ShowWindow(s->cbUnlock, SW_HIDE);
         for (size_t i = 0; i < s->groups.size(); ++i) {
+            const std::wstring shown = DisplayNameOf(s->groups[i]);   // вектор остаётся с настоящими именами
             LVITEMW it = {};
             it.mask = LVIF_TEXT;
             it.iItem = (int)i;
-            it.pszText = const_cast<wchar_t*>(s->groups[i].c_str());
+            it.pszText = const_cast<wchar_t*>(shown.c_str());
             SendMessageW(s->list, LVM_INSERTITEMW, 0, (LPARAM)&it);
             bool in = false;
             for (size_t k = 0; k < s->cur.groups.size(); ++k) if (SameI(s->cur.groups[k], s->groups[i])) in = true;

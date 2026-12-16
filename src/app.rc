@@ -3,10 +3,14 @@
 
 1 24 "app.manifest"
 IDI_APPICON ICON "app.ico"
+// DLL-хук режима Force EN (src/langhook.c): извлекается во временную папку по требованию,
+// рядом с exe файл не обязателен — программа остаётся одним файлом.
+101 RCDATA "build/langhook-x86.dll"
+102 RCDATA "build/langhook-x64.dll"
 
 VS_VERSION_INFO VERSIONINFO
-FILEVERSION 0,8,0,0
-PRODUCTVERSION 0,8,0,0
+FILEVERSION 0,9,0,0
+PRODUCTVERSION 0,9,0,0
 FILEOS VOS_NT_WINDOWS32
 FILETYPE VFT_APP
 BEGIN
@@ -16,8 +20,8 @@ BEGIN
     BEGIN
       VALUE "FileDescription", "WinUser Auditor"
       VALUE "ProductName", "WinUser Auditor"
-      VALUE "FileVersion", "0.8.0.0"
-      VALUE "ProductVersion", "0.8.0"
+      VALUE "FileVersion", "0.9.0.0"
+      VALUE "ProductVersion", "0.9.0"
       VALUE "OriginalFilename", "winuser-auditor.exe"
     END
   END

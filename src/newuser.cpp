@@ -1,4 +1,5 @@
 #include "newuser.h"
+#include "wellknown.h"
 #include <commctrl.h>
 #include <lm.h>
 #include <algorithm>
@@ -182,10 +183,11 @@ static LRESULT CALLBACK NuProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                        s->status, s->btnOk, s->btnCancel };
         for (size_t i = 0; i < sizeof(all) / sizeof(all[0]); ++i) SendMessageW(all[i], WM_SETFONT, (WPARAM)g_font, TRUE);
         for (size_t i = 0; i < s->groups.size(); ++i) {
+            const std::wstring shown = DisplayNameOf(s->groups[i]);   // в чекбоксы уходит настоящее имя
             LVITEMW it = {};
             it.mask = LVIF_TEXT;
             it.iItem = (int)i;
-            it.pszText = const_cast<wchar_t*>(s->groups[i].c_str());
+            it.pszText = const_cast<wchar_t*>(shown.c_str());
             SendMessageW(s->list, LVM_INSERTITEMW, 0, (LPARAM)&it);
         }
         NuLayout(s);

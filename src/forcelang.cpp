@@ -1,0 +1,185 @@
+#include "forcelang.h"
+
+#include <tlhelp32.h>
+
+#include <cstdio>
+#include <vector>
+
+#define IDR_LANGHOOK_X86 101
+#define IDR_LANGHOOK_X64 102
+#define HOOK_EXPORT "ApplyLangW"
+#define STAGE_WAIT 5000   // мс на удалённый поток: зависнуть из-за хука оснастка не должна
+
+static const wchar_t* kHookName =
+#ifdef _WIN64
+    L"winuser-auditor-langhook-x64.dll";
+#else
+    L"winuser-auditor-langhook-x86.dll";
+#endif
+
+static bool ReadRes(DWORD id, const void*& data, DWORD& size) {
+    HRSRC r = FindResourceW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(id), RT_RCDATA);
+    if (!r) return false;
+    HGLOBAL g = LoadResource(GetModuleHandleW(nullptr), r);
+    if (!g) return false;
+    data = LockResource(g);
+    size = SizeofResource(GetModuleHandleW(nullptr), r);
+    return data && size > 0x40;
+}
+
+static bool WriteFileAll(const std::wstring& path, const void* data, DWORD size) {
+    HANDLE f = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                           FILE_ATTRIBUTE_NORMAL | FILE_ATTRIBUTE_HIDDEN, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return false;
+    const char* p = reinterpret_cast<const char*>(data);
+    bool ok = true;
+    while (size) {
+        DWORD done = 0;
+        if (!WriteFile(f, p, size > 0x8000 ? 0x8000 : size, &done, nullptr) || !done) { ok = false; break; }
+        p += done; size -= done;
+    }
+    CloseHandle(f);
+    return ok;
+}
+
+// Путь к хуку: извлекаем RCDATA по требованию. Файл переиспользуется, пока совпадает
+// размер (удалить его после запуска нельзя — он отображён в процесс оснастки).
+static std::wstring EnsureHookFile(DWORD& err) {
+    const void* data = nullptr;
+    DWORD size = 0;
+    if (!ReadRes(sizeof(void*) == 8 ? IDR_LANGHOOK_X64 : IDR_LANGHOOK_X86, data, size)) {
+        err = ERROR_RESOURCE_DATA_NOT_FOUND;
+        return std::wstring();
+    }
+    wchar_t tmp[MAX_PATH * 2] = L"";
+    DWORD n = GetTempPathW((DWORD)(sizeof(tmp) / sizeof(tmp[0])), tmp);
+    std::wstring dir = n ? std::wstring(tmp) : std::wstring(L"C:\\Windows\\Temp\\");
+    std::wstring path = dir + kHookName;
+    WIN32_FILE_ATTRIBUTE_DATA fa = {};
+    if (GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fa) &&
+        fa.nFileSizeLow == size && fa.nFileSizeHigh == 0) return path;
+    if (!WriteFileAll(path, data, size)) { err = GetLastError(); return std::wstring(); }
+    err = 0;
+    return path;
+}
+
+bool EnResourcesReady(const std::wstring& sysDir, const wchar_t* host, std::wstring& why) {
+    std::wstring base(host);
+    size_t dot = base.rfind(L'.');
+    if (dot != std::wstring::npos) base = base.substr(0, dot);
+    std::wstring mui = sysDir + L"en-US\\" + base + L".mui";
+    if (GetFileAttributesW(mui.c_str()) != INVALID_FILE_ATTRIBUTES) return true;
+    if (GetFileAttributesW((sysDir + L"en-US\\").c_str()) == INVALID_FILE_ATTRIBUTES)
+        why = L"en-US";   // папки языковых ресурсов нет вообще
+    else
+        why = base;       // папка есть, но перевода именно этого модуля нет
+    return false;
+}
+
+static BYTE* RemoteModuleBase(DWORD pid, const wchar_t* dllPath) {
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, pid);
+    if (snap == INVALID_HANDLE_VALUE) return nullptr;
+    MODULEENTRY32W me = { sizeof(me) };
+    const wchar_t* name = wcsrchr(dllPath, L'\\');
+    name = name ? name + 1 : dllPath;
+    BYTE* base = nullptr;
+    if (Module32FirstW(snap, &me)) {
+        do {
+            if (_wcsicmp(me.szModule, name) == 0) { base = me.modBaseAddr; break; }
+        } while (Module32NextW(snap, &me));
+    }
+    CloseHandle(snap);
+    return base;
+}
+
+static bool RemoteCall(HANDLE proc, LPTHREAD_START_ROUTINE start, LPVOID arg, DWORD& err,
+                       DWORD* result = nullptr) {
+    HANDLE th = CreateRemoteThread(proc, nullptr, 0, start, arg, 0, nullptr);
+    if (!th) { err = GetLastError(); return false; }
+    DWORD w = WaitForSingleObject(th, STAGE_WAIT);
+    if (w == WAIT_TIMEOUT) { CloseHandle(th); err = ERROR_TIMEOUT; return false; }
+    if (result) GetExitCodeThread(th, result);
+    CloseHandle(th);
+    err = 0;
+    return true;
+}
+
+ForcedLaunch RunForcedLang(const std::wstring& exe, const std::wstring& cmdLine,
+                           const std::wstring& workDir, const wchar_t* lang) {
+    ForcedLaunch out;
+    DWORD err = 0;
+    std::wstring hook = EnsureHookFile(err);
+    if (hook.empty()) { out.err = err ? err : ERROR_FILE_NOT_FOUND; out.stage = (wchar_t*)L"hook"; return out; }
+
+    STARTUPINFOW si = {};
+    si.cb = sizeof(si);
+    si.wShowWindow = SW_SHOWNORMAL;
+    si.dwFlags = STARTF_USESHOWWINDOW;
+    PROCESS_INFORMATION pi = {};
+    std::wstring cmd = cmdLine;
+    if (!CreateProcessW(exe.c_str(), &cmd[0], nullptr, nullptr, FALSE, CREATE_SUSPENDED,
+                        nullptr, workDir.empty() ? nullptr : workDir.c_str(), &si, &pi)) {
+        out.err = GetLastError();
+        out.stage = (wchar_t*)L"create";
+        return out;
+    }
+    out.launched = true;
+    out.err = 0;
+
+    do {   // любая ступень может не удаться — оснастку всё равно запускаем
+        SIZE_T pathBytes = (hook.size() + 1) * sizeof(wchar_t);
+        LPVOID rPath = VirtualAllocEx(pi.hProcess, nullptr, pathBytes, MEM_COMMIT | MEM_RESERVE,
+                                      PAGE_READWRITE);
+        if (!rPath) { out.err = GetLastError(); out.stage = (wchar_t*)L"alloc"; break; }
+        if (!WriteProcessMemory(pi.hProcess, rPath, hook.c_str(), pathBytes, nullptr)) {
+            out.err = GetLastError();
+            VirtualFreeEx(pi.hProcess, rPath, 0, MEM_RELEASE);
+            out.stage = (wchar_t*)L"write";
+            break;
+        }
+        FARPROC loadLib = GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "LoadLibraryW");
+        if (!loadLib) { out.err = ERROR_PROC_NOT_FOUND; out.stage = (wchar_t*)L"loadlib"; break; }
+        if (!RemoteCall(pi.hProcess, reinterpret_cast<LPTHREAD_START_ROUTINE>(loadLib), rPath, err)) {
+            out.err = err; out.stage = (wchar_t*)L"loadlib"; break;
+        }
+        VirtualFreeEx(pi.hProcess, rPath, 0, MEM_RELEASE);
+
+        BYTE* rBase = RemoteModuleBase(pi.dwProcessId, hook.c_str());
+        HMODULE loc = LoadLibraryExW(hook.c_str(), nullptr, DONT_RESOLVE_DLL_REFERENCES);
+        FARPROC locFn = loc ? GetProcAddress(loc, HOOK_EXPORT) : nullptr;
+        if (!rBase || !locFn) {
+            out.err = rBase ? ERROR_PROC_NOT_FOUND : ERROR_MOD_NOT_FOUND;
+            if (loc) FreeLibrary(loc);
+            out.stage = (wchar_t*)L"export";
+            break;
+        }
+        ptrdiff_t rva = reinterpret_cast<BYTE*>(locFn) - reinterpret_cast<BYTE*>(loc);
+        FreeLibrary(loc);
+
+        SIZE_T langChars = wcslen(lang) + 2;            // ZZWSTR: строка + второй терминатор
+        SIZE_T langBytes = langChars * sizeof(wchar_t);
+        LPVOID rLang = VirtualAllocEx(pi.hProcess, nullptr, langBytes, MEM_COMMIT | MEM_RESERVE,
+                                      PAGE_READWRITE);
+        if (!rLang) { out.err = GetLastError(); out.stage = (wchar_t*)L"alloc2"; break; }
+        std::vector<wchar_t> buf(langChars, L'\0');
+        wcscpy_s(&buf[0], langChars, lang);
+        if (!WriteProcessMemory(pi.hProcess, rLang, &buf[0], langBytes, nullptr)) {
+            out.err = GetLastError();
+            VirtualFreeEx(pi.hProcess, rLang, 0, MEM_RELEASE);
+            out.stage = (wchar_t*)L"write2";
+            break;
+        }
+        DWORD code = 0;
+        bool ok = RemoteCall(pi.hProcess,
+                             reinterpret_cast<LPTHREAD_START_ROUTINE>(rBase + rva), rLang, err, &code);
+        VirtualFreeEx(pi.hProcess, rLang, 0, MEM_RELEASE);
+        if (!ok) { out.err = err; out.stage = (wchar_t*)L"apply"; break; }
+        out.applied = code != 0;
+        if (!out.applied) out.stage = (wchar_t*)L"setpul";
+    } while (false);
+
+    ResumeThread(pi.hThread);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return out;
+}

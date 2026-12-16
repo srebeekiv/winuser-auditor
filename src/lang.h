@@ -22,7 +22,7 @@
   X(MENU_DETAILS, L"Сведения и история входов\tEnter") \
   X(MENU_HELP, L"Справка") \
   X(MENU_ABOUT, L"О программе") \
-  X(ABOUT_TEXT, L"WinUser Auditor\nПортабл-аудитор локальных учётных записей Windows.\nhttps://github.com/srebeekiv/winuser-auditor") \
+  X(ABOUT_TEXT, L"Winuser-Auditor\nПортабл-аудитор локальных учётных записей Windows.\nhttps://github.com/srebeekiv/winuser-auditor") \
   X(ERR_TITLE, L"Ошибка") \
   X(ERR_ENUM, L"Не удалось получить список пользователей (NetUserEnum, код %lu).") \
   X(ACCT_ENABLED, L"Включена") \
@@ -292,7 +292,14 @@
   X(TIP_SECPOL, L"Локальная политика безопасности — пароли, блокировки, аудит (secpol.msc)") \
   X(TIP_SYSDM, L"Свойства системы — имя компьютера, удалённый рабочий стол, переменные среды (sysdm.cpl)") \
   X(TIP_APPWIZ, L"Программы и компоненты — установка и удаление программ (appwiz.cpl)") \
-  X(TIP_NCPA, L"Сетевые подключения — адаптеры и их параметры (ncpa.cpl)")
+  X(TIP_NCPA, L"Сетевые подключения — адаптеры и их параметры (ncpa.cpl)") \
+  X(TIP_FORCE_EN, L"Оснастки Windows запустятся с английским интерфейсом: процесс создаётся приостановленным, получает SetProcessPreferredUILanguages=en-US и только затем стартует. Языковые ресурсы en-US должны быть установлены. Имена встроенных групп в программе тоже показываются по-английски (Администраторы -> Administrators), но изменения уходят по настоящим именам.") \
+  X(SNAP_EN_RES, L"Английских ресурсов %ls не найдено в %ls — оснастка откроется на языке системы") \
+  X(SNAP_EN_OK, L"%ls: английский интерфейс применён") \
+  X(SNAP_EN_FAIL, L"Force EN не применён (ступень %ls, код %lu) — оснастка открылась на языке системы") \
+  X(CTX_ST_DISABLED, L"Учётная запись отключена") \
+  X(CTX_ST_NEVER, L"Пароль никогда не истекает") \
+  X(CTX_ST_LOCKED, L"Учётная запись заблокирована")
 
 #include "lang_en.h"   // STRING_TABLE_EN — перевод того же набора id, по порядку
 

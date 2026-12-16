@@ -20,7 +20,9 @@
 #include "aldlg.h"
 #include "apply.h"
 #include "patch.h"
+#include "forcelang.h"
 #include "res.h"
+#include "wellknown.h"
 
 #define WM_APP_CREATED (WM_APP + 5)
 
@@ -50,7 +52,10 @@ HICON AppIcon(BOOL small) {
     return ic;
 }
 static HWND g_wnd, g_list, g_status;
-static HWND g_btnRefresh, g_btnNew, g_tip;
+static HWND g_btnRefresh, g_btnNew, g_cbEn, g_tip;
+
+// Заголовок окна не переводится: по нему находят программу в списке задач и в скриптах.
+static const wchar_t kWindowTitle[] = L"Winuser-Auditor";
 
 // Кнопки системных оснасток: подпись — имя файла, тултип — «человеческое» имя оснастки.
 // host — процесс-оболочка снап-ина; запускаем её напрямую, а не через ShellExecute:
@@ -68,13 +73,15 @@ static const int kSnapCount = int(sizeof(g_snaps) / sizeof(g_snaps[0]));
 static std::vector<Row> g_rows;
 static std::vector<std::wstring> g_hidden;   // имена с UserList = 0 (читаем один раз на обновление)
 static std::wstring g_autoUser;              // учётная запись автологона, пусто = выключен
+static bool g_forceEn = false;             // оснастки и имена встроенных групп по-английски
 static int g_sortCol = C_NAME;
 static bool g_sortAsc = true;
 
 enum {
     IDM_REFRESH = 101, IDM_EXIT, IDM_ABOUT, IDM_DETAILS, IDM_PROPS, IDM_NEW, IDM_DELETE,
     IDM_HIDE, IDM_UNHIDE, IDM_AL, IDM_CODES, IDM_LANG_AUTO, IDM_LANG_RU, IDM_LANG_EN,
-    BTN_REFRESH = 201, BTN_NEW = 202, BTN_SNAP = 210,      // BTN_SNAP + i
+    IDM_ST_DISABLED, IDM_ST_NEVER, IDM_ST_LOCKED,
+    BTN_REFRESH = 201, BTN_NEW = 202, BTN_FORCE_EN = 203, BTN_SNAP = 210,      // BTN_SNAP + i
     TIMER_SAVE = 1
 };
 static const wchar_t* kSec = L"main";
@@ -135,6 +142,8 @@ static void BuildRows() {
         r.cell[C_LASTLOGON] = u.lastLogonFt ? FormatFileTime(u.lastLogonFt) : std::wstring(Tr(S_NEVER));
         std::vector<std::wstring> g = u.groups;
         std::sort(g.begin(), g.end());
+        if (EnglishNamesOn())
+            for (size_t k = 0; k < g.size(); ++k) g[k] = DisplayNameOf(g[k]);   // только показ, имена API не меняются
         r.cell[C_GROUPS] = Join(g, L", ");
         r.cell[C_COMMENT] = u.comment;
         g_rows.push_back(r);
@@ -335,6 +344,7 @@ static int BarWidth() {
     w += TextPx(Tr(S_BTN_REFRESH)) + 24 + pad;
     w += TextPx(Tr(S_BTN_NEW)) + 24 + pad * 2;
     for (int i = 0; i < kSnapCount; ++i) w += TextPx(g_snaps[i].file) + 24 + pad;
+    w += TextPx(L"Force EN") + 30 + pad;   // галка внизу тоже часть ряда
     return w + pad;
 }
 
@@ -374,9 +384,17 @@ static const std::wstring& SysDir() {
     return cached;
 }
 
+// Копия System32 той же битности, что и мы: внедриться можно только в процесс своего
+// размера, поэтому 32-битная сборка на x64 в режиме Force EN открывает 32-битный хост.
+static std::wstring SysDirSame() {
+    wchar_t win[MAX_PATH] = L"";
+    std::wstring base = GetWindowsDirectoryW(win, MAX_PATH) ? std::wstring(win) : L"C:\\Windows";
+    return base + L"\\System32\\";
+}
+
 // Оснастка — отдельный процесс; её отсутствие (Home-редакции) не должно ронять программу
 static void RunSnap(const wchar_t* file, const wchar_t* host) {
-    const std::wstring& dir = SysDir();
+    const std::wstring dir = g_forceEn ? SysDirSame() : SysDir();
     std::wstring target = dir + file, exe = dir + host;
     if (GetFileAttributesW(exe.c_str()) == INVALID_FILE_ATTRIBUTES ||
         GetFileAttributesW(target.c_str()) == INVALID_FILE_ATTRIBUTES) {
@@ -384,6 +402,24 @@ static void RunSnap(const wchar_t* file, const wchar_t* host) {
         return;
     }
     std::wstring cmd = L"\"" + exe + L"\" \"" + target + L"\"";
+    // Force EN: язык заявляется дочернему процессу до старта его основного потока
+    if (g_forceEn) {
+        std::wstring why;
+        if (!EnResourcesReady(dir, host, why)) {
+            SetWindowTextW(g_status, Fmt(S_SNAP_EN_RES, why.c_str(), dir.c_str()).c_str());
+        } else {
+            ForcedLaunch r = RunForcedLang(exe, cmd, dir, L"en-US");
+            if (!r.launched) {
+                MessageBoxW(g_wnd, Fmt(S_SNAP_FAIL, file, (unsigned long)r.err, NetErrText(r.err).c_str()).c_str(),
+                            Tr(S_ERR_TITLE), MB_ICONERROR);
+                return;
+            }
+            SetWindowTextW(g_status,
+                           r.applied ? Fmt(S_SNAP_EN_OK, file).c_str()
+                                     : Fmt(S_SNAP_EN_FAIL, r.stage ? r.stage : L"?", (unsigned long)r.err).c_str());
+            return;
+        }
+    }
     STARTUPINFOW si = {};
     si.cb = sizeof(si);
     si.wShowWindow = SW_SHOWNORMAL;
@@ -494,10 +530,20 @@ static void CreateNewUser() {
 // Русский — если язык системы русский; всё остальное — английский
 static int AutoLang() { return LOWORD(GetUserDefaultUILanguage()) == LANG_RUSSIAN ? 1 : 2; }
 
-static void SaveLangPref(int pref) {
+// Секция [ui] перезаписывается целиком (WritePrivateProfileSectionW), поэтому оба ключа
+// — язык и Force EN — уходят одним батчем, иначе переключение языка стирало бы опцию.
+static int g_langPref = 0;
+
+static void SaveUi() {
     IniBatch b;
-    b.Add(L"lang", pref);
+    b.Add(L"lang", g_langPref);
+    b.Add(L"force_en", g_forceEn ? 1 : 0);
     b.Commit(L"ui");
+}
+
+static void SaveLangPref(int pref) {
+    g_langPref = pref;
+    SaveUi();
 }
 
 // Смена языка требует пересоздания всех окон: проще всего перезапустить себя.
@@ -530,6 +576,28 @@ static void ChangeLang(int pref) {
     DestroyWindow(g_wnd);   // WM_DESTROY закрывает приложение
 }
 
+// Отмечаем то, что уже включено: скрытие с экрана входа, автологон и три состояния
+// учётки отдельными строками (они только показывают — меняются в свойствах).
+static void MenuStateChecks(HMENU m, const Row& r, bool single) {
+    if (!single) return;
+    bool hid = false;
+    for (size_t k = 0; k < g_hidden.size(); ++k)
+        if (!_wcsicmp(g_hidden[k].c_str(), r.u.name.c_str())) { hid = true; break; }
+    CheckMenuItem(m, IDM_HIDE, MF_BYCOMMAND | (hid ? MF_CHECKED : MF_UNCHECKED));
+    const bool al = !g_autoUser.empty() && !_wcsicmp(g_autoUser.c_str(), r.u.name.c_str());
+    CheckMenuItem(m, IDM_AL, MF_BYCOMMAND | (al ? MF_CHECKED : MF_UNCHECKED));
+    AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(m, MF_STRING | MF_GRAYED, IDM_ST_DISABLED, Tr(S_CTX_ST_DISABLED));
+    AppendMenuW(m, MF_STRING | MF_GRAYED, IDM_ST_NEVER, Tr(S_CTX_ST_NEVER));
+    AppendMenuW(m, MF_STRING | MF_GRAYED, IDM_ST_LOCKED, Tr(S_CTX_ST_LOCKED));
+    CheckMenuItem(m, IDM_ST_DISABLED,
+                  MF_BYCOMMAND | ((r.u.flags & UF_ACCOUNTDISABLE) ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuItem(m, IDM_ST_NEVER,
+                  MF_BYCOMMAND | ((r.u.flags & UF_DONT_EXPIRE_PASSWD) ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuItem(m, IDM_ST_LOCKED,
+                  MF_BYCOMMAND | ((r.u.flags & UF_LOCKOUT) ? MF_CHECKED : MF_UNCHECKED));
+}
+
 static void ShowContextMenu(POINT ptScreen) {
     int ri = 0;
     bool have = SelectedRow(ri);
@@ -548,8 +616,8 @@ static void ShowContextMenu(POINT ptScreen) {
                     Fmt(single ? S_CTX_UNHIDE : S_CTX_UNHIDE_N, n).c_str());
         AppendMenuW(m, MF_STRING, IDM_AL, Tr(S_CTX_AL));
         AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+        MenuStateChecks(m, r, single);   // галочки состояния — по одной выбранной учётке
         UINT delFlags = single ? MF_STRING : MF_STRING | MF_GRAYED;
-        (void)r;
         AppendMenuW(m, delFlags, IDM_DELETE, Tr(S_CTX_DELETE));
     } else {
         AppendMenuW(m, MF_STRING, IDM_REFRESH, Tr(S_CTX_REFRESH));
@@ -625,6 +693,12 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             SendMessageW(g_snaps[i].btn, WM_SETFONT, (WPARAM)g_font, TRUE);
             AddTip(g_snaps[i].btn, Tr(g_snaps[i].tip));
         }
+        g_cbEn = CreateWindowExW(0, L"BUTTON", L"Force EN",
+                                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
+                                 0, 0, 10, 10, h, (HMENU)(INT_PTR)BTN_FORCE_EN, hi, nullptr);
+        SendMessageW(g_cbEn, WM_SETFONT, (WPARAM)g_font, TRUE);
+        SendMessageW(g_cbEn, BM_SETCHECK, g_forceEn ? BST_CHECKED : BST_UNCHECKED, 0);
+        AddTip(g_cbEn, Tr(S_TIP_FORCE_EN));
         LoadColumnState();
         Refresh();
         return 0;
@@ -652,6 +726,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             MoveWindow(g_snaps[i].btn, x, by, w, bh, TRUE);
             x += w + pad;
         }
+        MoveWindow(g_cbEn, x, by, TextPx(L"Force EN") + 30, bh, TRUE);
         MoveWindow(g_list, 0, 0, rc.right, by - pad, TRUE);
         if (wp != SIZE_MINIMIZED) ScheduleSave();
         return 0;
@@ -672,6 +747,29 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_TIMER:
         if (wp == TIMER_SAVE) { KillTimer(h, TIMER_SAVE); SaveMain(); }
         return 0;
+    case WM_INITMENU: {
+        // те же отметки, что в контекстном меню: что уже включено у выбранной учётки
+        int ri = 0;
+        HMENU mnu = GetMenu(h);
+        bool hid = false, al = false;
+        UINT flags = 0;
+        if (SelectedRow(ri) && SelectedRows().size() == 1) {
+            const Row& r = g_rows[ri];
+            for (size_t k = 0; k < g_hidden.size(); ++k)
+                if (!_wcsicmp(g_hidden[k].c_str(), r.u.name.c_str())) { hid = true; break; }
+            al = !g_autoUser.empty() && !_wcsicmp(g_autoUser.c_str(), r.u.name.c_str());
+            flags = r.u.flags;
+        }
+        CheckMenuItem(mnu, IDM_HIDE, MF_BYCOMMAND | (hid ? MF_CHECKED : MF_UNCHECKED));
+        CheckMenuItem(mnu, IDM_AL, MF_BYCOMMAND | (al ? MF_CHECKED : MF_UNCHECKED));
+        CheckMenuItem(mnu, IDM_ST_DISABLED,
+                      MF_BYCOMMAND | ((flags & UF_ACCOUNTDISABLE) ? MF_CHECKED : MF_UNCHECKED));
+        CheckMenuItem(mnu, IDM_ST_NEVER,
+                      MF_BYCOMMAND | ((flags & UF_DONT_EXPIRE_PASSWD) ? MF_CHECKED : MF_UNCHECKED));
+        CheckMenuItem(mnu, IDM_ST_LOCKED,
+                      MF_BYCOMMAND | ((flags & UF_LOCKOUT) ? MF_CHECKED : MF_UNCHECKED));
+        return 0;
+    }
     case WM_SETFOCUS:
         SetFocus(g_list);
         return 0;
@@ -735,6 +833,16 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         case IDM_LANG_EN: ChangeLang(2); break;
         case BTN_REFRESH: Refresh(); break;
         case BTN_NEW: CreateNewUser(); break;
+        case BTN_FORCE_EN: {
+            const bool on = SendMessageW(g_cbEn, BM_GETCHECK, 0, 0) == BST_CHECKED;
+            if (on != g_forceEn) {
+                g_forceEn = on;
+                SetEnglishNames(on);
+                SaveUi();
+                Refresh();          // колонка «Группы» перерисовывается сразу
+            }
+            break;
+        }
         case IDM_ABOUT: MessageBoxW(h, Tr(S_ABOUT_TEXT), Tr(S_MENU_ABOUT), MB_ICONINFORMATION); break;
         default: {
             int id = LOWORD(wp);
@@ -759,7 +867,10 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
 
 int WINAPI WinMain(HINSTANCE hi, HINSTANCE, LPSTR, int show) {
     const int langPref = IniGetInt(L"ui", L"lang", 0);
+    g_langPref = langPref;
     SetLang(langPref == 0 ? AutoLang() : (langPref == 1 ? 1 : 2));
+    g_forceEn = IniGetInt(L"ui", L"force_en", 0) != 0;
+    SetEnglishNames(g_forceEn);
     INITCOMMONCONTROLSEX ic = {sizeof(ic), ICC_LISTVIEW_CLASSES | ICC_BAR_CLASSES};
     InitCommonControlsEx(&ic);
     EnableSecurityPrivilege();   // нужно для чтения журнала Security и политики аудита
@@ -793,6 +904,10 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE, LPSTR, int show) {
     AppendMenuW(mu, MF_STRING, IDM_UNHIDE, Tr(S_CTX_UNHIDE));
     AppendMenuW(mu, MF_STRING, IDM_AL, Tr(S_MENU_AL));
     AppendMenuW(mu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(mu, MF_STRING | MF_GRAYED, IDM_ST_DISABLED, Tr(S_CTX_ST_DISABLED));
+    AppendMenuW(mu, MF_STRING | MF_GRAYED, IDM_ST_NEVER, Tr(S_CTX_ST_NEVER));
+    AppendMenuW(mu, MF_STRING | MF_GRAYED, IDM_ST_LOCKED, Tr(S_CTX_ST_LOCKED));
+    AppendMenuW(mu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(mu, MF_STRING, IDM_DELETE, Tr(S_MENU_DELETE));
     AppendMenuW(mh, MF_STRING, IDM_CODES, Tr(S_FAIL_TITLE));
     AppendMenuW(mh, MF_SEPARATOR, 0, nullptr);
@@ -809,7 +924,7 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE, LPSTR, int show) {
         RECT r = {x, y, x + w, y + hgt};
         if (x == 0x7FFFFFFF || !RectVisible(r)) x = y = CW_USEDEFAULT;
     }
-    HWND win = CreateWindowExW(0, wc.lpszClassName, Tr(S_APP_TITLE), WS_OVERLAPPEDWINDOW,
+    HWND win = CreateWindowExW(0, wc.lpszClassName, kWindowTitle, WS_OVERLAPPEDWINDOW,
                                x, y, w, hgt, nullptr, mb, hi, nullptr);
     ShowWindow(win, IniGetInt(kSec, L"max", 0) ? SW_SHOWMAXIMIZED : show);
     UpdateWindow(win);

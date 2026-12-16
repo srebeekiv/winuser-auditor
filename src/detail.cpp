@@ -6,6 +6,7 @@
 #include <vector>
 #include "common.h"
 #include "detail.h"
+#include "wellknown.h"
 #include "events.h"
 #include "created.h"
 #include "autologon.h"
@@ -139,7 +140,8 @@ static void BuildCells(const LogEvent& e, std::array<std::wstring, DC_COUNT>& c)
     }
     if (e.logonType >= 0) c[DC_LTYPE] = LogonTypeName(e.logonType);
     c[DC_ORIGIN] = OriginName(e);
-    if (e.logonType < 0 && !e.subject.empty()) c[DC_ORIGIN] = e.subject;   // управление учёткой — кто
+    // управление учёткой — кто инициировал; имя встроенной службы показываем по-английски, если Force EN
+    if (e.logonType < 0 && !e.subject.empty()) c[DC_ORIGIN] = DisplayNameOf(e.subject);
     c[DC_IP] = IpMeaningful(e.ip) ? e.ip : L"";
     c[DC_WS] = (e.workstation == L"-") ? L"" : e.workstation;
     size_t sl = e.process.find_last_of(L"\\/");
@@ -334,7 +336,7 @@ static std::wstring BuildInfo(const UserInfo& u, const std::wstring& sessionLine
         cr += std::wstring(L" (") + Tr(u.createdSrc == CS_EVENT ? S_CR_EVENT : S_CR_PROFILE) + L")";
     t += L"\r\n" + std::wstring(Tr(S_INF_CREATED)) + L": " + cr;
     std::wstring g;
-    for (size_t i = 0; i < u.groups.size(); ++i) { if (i) g += L", "; g += u.groups[i]; }
+    for (size_t i = 0; i < u.groups.size(); ++i) { if (i) g += L", "; g += DisplayNameOf(u.groups[i]); }
     t += L"\r\n" + std::wstring(Tr(S_INF_GROUPS)) + L": " + (g.empty() ? std::wstring(Tr(S_DASH)) : g);
     t += L"\r\n" + std::wstring(Tr(S_INF_SESSION)) + L": " + sessionLine;
     lines = 5;
