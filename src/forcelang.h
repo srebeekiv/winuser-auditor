@@ -25,10 +25,6 @@ struct ForcedLaunch {
     const wchar_t* stage = nullptr;  // короткое имя ступени: hook / create / alloc / write / loadlib / export / apply
 };
 
-// Есть ли у хоста англоязычные MUI-ресурсы. false + why — почему оснастка, скорее
-// всего, откроется на языке системы.
-bool EnResourcesReady(const std::wstring& sysDir, const wchar_t* host, std::wstring& why);
-
 // Три независимые причины, по которой английского интерфейса оснастки не будет.
 struct LangProbe {
     bool installed = false;   // en-US есть в машинном списке MUI-языков (пакет установлен)

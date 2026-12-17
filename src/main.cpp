@@ -444,6 +444,21 @@ static void ForceEnTalk(const LangProbe& pr, const std::wstring& exe, const wcha
     MessageBoxW(g_wnd, body.c_str(), Tr(S_FL_DIAG_TITLE), MB_OK | MB_ICONINFORMATION);
 }
 
+// Оболочка оснастки живёт не только в System32: explorer.exe лежит в корне %WINDIR%, а
+// mmc.exe и control.exe — в System32 (у 32-битной сборки — в SysWOW64).
+static std::wstring HostPath(const std::wstring& dir, const wchar_t* host) {
+    std::wstring win = dir;
+    size_t last = win.find_last_of(L"\\");
+    if (last != std::wstring::npos) {
+        size_t prev = win.find_last_of(L"\\", last - 1);
+        if (prev != std::wstring::npos) win = win.substr(0, prev + 1);
+    }
+    const std::wstring a = dir + host, b = win + host;
+    if (GetFileAttributesW(a.c_str()) != INVALID_FILE_ATTRIBUTES) return a;
+    if (GetFileAttributesW(b.c_str()) != INVALID_FILE_ATTRIBUTES) return b;
+    return a;   // несуществующий путь — его и покажем в сообщении
+}
+
 // Оснастка — отдельный процесс; её отсутствие (Home-редакции) не должно ронять программу
 static void RunSnap(const Snap& sn) {
     std::wstring target = sn.target;
@@ -460,33 +475,37 @@ static void RunSnap(const Snap& sn) {
     }
     const bool injectable = sn.lang != FALSE;
     const std::wstring dir = (g_forceEn && injectable) ? SysDirSame() : SysDir();
-    std::wstring exe = dir + sn.host, full = (verb || startup) ? target : dir + target;
-    if (GetFileAttributesW(exe.c_str()) == INVALID_FILE_ATTRIBUTES ||
-        (!verb && GetFileAttributesW(full.c_str()) == INVALID_FILE_ATTRIBUTES)) {
-        MessageBoxW(g_wnd, Fmt(S_SNAP_MISSING, sn.label, dir.c_str()).c_str(), Tr(S_ERR_TITLE), MB_ICONERROR);
+    std::wstring exe = HostPath(dir, sn.host), full = (verb || startup) ? target : dir + target;
+    if (GetFileAttributesW(exe.c_str()) == INVALID_FILE_ATTRIBUTES) {
+        MessageBoxW(g_wnd, Fmt(S_SNAP_MISSING_HOST, exe.c_str(), sn.label).c_str(),
+                    Tr(S_ERR_TITLE), MB_ICONERROR);
+        return;
+    }
+    if (!verb && GetFileAttributesW(full.c_str()) == INVALID_FILE_ATTRIBUTES) {
+        MessageBoxW(g_wnd, Fmt(S_SNAP_MISSING, sn.label, full.c_str()).c_str(),
+                    Tr(S_ERR_TITLE), MB_ICONERROR);
         return;
     }
     // explorer капризен к кавычкам в глаголах shell:::, пути с пробелами ими защищаем
     std::wstring cmd = L"\"" + exe + L"\"" + (verb ? L" " + target : L" \"" + full + L"\"");
     // Force EN: язык заявляется дочернему процессу до старта его основного потока
     if (g_forceEn && injectable) {
+        // Пробуем всегда, не глядя на .mui хоста: английский может остаться в ресурсах самого
+        // модуля, а оснастку переводят .mui её снап-инов (lusrmgr.dll.mui и т.п.), которые мы
+        // перечислять не берёмся. Решение принимает загрузчик MUI внутри дочернего процесса,
+        // а проверка ресурсов осталась только как объяснение в окне диагностики.
         const LangProbe pr = ProbeEn(dir, sn.host);
-        if (!pr.installed || !pr.mui) {
-            SetWindowTextW(g_status, Fmt(S_SNAP_EN_RES, sn.host, pr.muiPath.c_str()).c_str());
-            ForceEnTalk(pr, exe, sn.host, nullptr, false);
-        } else {
-            ForcedLaunch r = RunForcedLang(exe, cmd, dir, L"en-US");
-            if (!r.launched) {
-                MessageBoxW(g_wnd, Fmt(S_SNAP_FAIL, sn.label, (unsigned long)r.err,
-                                       NetErrText(r.err).c_str()).c_str(), Tr(S_ERR_TITLE), MB_ICONERROR);
-                return;
-            }
-            SetWindowTextW(g_status,
-                           r.applied ? Fmt(S_SNAP_EN_OK, sn.label).c_str()
-                                     : Fmt(S_SNAP_EN_FAIL, r.stage ? r.stage : L"?", (unsigned long)r.err).c_str());
-            if (!r.applied) ForceEnTalk(pr, exe, sn.host, &r, false);
+        const ForcedLaunch r = RunForcedLang(exe, cmd, dir, L"en-US");
+        if (!r.launched) {
+            MessageBoxW(g_wnd, Fmt(S_SNAP_FAIL, sn.label, (unsigned long)r.err,
+                                   NetErrText(r.err).c_str()).c_str(), Tr(S_ERR_TITLE), MB_ICONERROR);
             return;
         }
+        SetWindowTextW(g_status,
+                       r.applied ? Fmt(S_SNAP_EN_OK, sn.label).c_str()
+                                 : Fmt(S_SNAP_EN_FAIL, r.stage ? r.stage : L"?", (unsigned long)r.err).c_str());
+        if (!r.applied) ForceEnTalk(pr, exe, sn.host, &r, false);
+        return;
     }
     STARTUPINFOW si = {};
     si.cb = sizeof(si);
@@ -913,10 +932,10 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                 SetEnglishNames(on);
                 SaveUi();
                 Refresh();          // колонка «Группы» перерисовывается сразу
-                if (on) {           // сразу сказать, если оснастки перевести нечем
+                if (on) {           // сразу сказать, если английских ресурсов в системе нет
                     const std::wstring dir = SysDirSame();
                     const LangProbe pr = ProbeEn(dir, L"mmc.exe");
-                    if (!pr.installed || !pr.mui) ForceEnTalk(pr, dir + L"mmc.exe", L"mmc.exe", nullptr, true);
+                    if (!pr.installed) ForceEnTalk(pr, HostPath(dir, L"mmc.exe"), L"mmc.exe", nullptr, true);
                 }
             }
             break;

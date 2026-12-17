@@ -193,6 +193,7 @@
   X(NEW_GROUPS_NONE, L"без групп") \
   X(NEW_COL_PWD_RULE, L"политика паролей может отклонить пароль: минимальная длина, сложность, история") \
   X(SNAP_FAIL, L"Не удалось запустить «%ls» (код %lu): %ls") \
+  X(SNAP_MISSING_HOST, L"Не найден файл оболочки: %ls\nОн нужен для кнопки «%ls»") \
   X(SNAP_MISSING, L"Оснастка «%ls» не найдена в %ls.\nВ домашних редакциях Windows gpedit.msc и secpol.msc отсутствуют.") \
   X(COL_HIDDEN, L"Скрыт") \
   X(COL_AUTOLOG, L"Автологон") \

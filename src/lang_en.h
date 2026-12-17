@@ -193,6 +193,7 @@
   X(NEW_GROUPS_NONE, L"no groups") \
   X(NEW_COL_PWD_RULE, L"the password policy may reject the password: minimum length, complexity, history") \
   X(SNAP_FAIL, L"Failed to launch “%ls” (code %lu): %ls") \
+  X(SNAP_MISSING_HOST, L"Host program is missing: %ls\nIt is needed for the \u201c%ls\u201d button") \
   X(SNAP_MISSING, L"The snap-in “%ls” was not found in %ls.\nHome editions of Windows have no gpedit.msc or secpol.msc.") \
   X(COL_HIDDEN, L"Hidden") \
   X(COL_AUTOLOG, L"Auto logon") \

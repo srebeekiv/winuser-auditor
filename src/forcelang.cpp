@@ -117,25 +117,10 @@ LangProbe ProbeEn(const std::wstring& sysDir, const wchar_t* host) {
     pr.installed = MachineHasEnUs();
     pr.folderPath = sysDir + L"en-US\\";
     pr.folder = GetFileAttributesW(pr.folderPath.c_str()) != INVALID_FILE_ATTRIBUTES;
-    std::wstring base(host);
-    size_t dot = base.rfind(L'.');
-    if (dot != std::wstring::npos) base = base.substr(0, dot);
-    pr.muiPath = pr.folderPath + base + L".mui";
+    // имя файла ресурсов — полное имя модуля + .mui (mmc.exe.mui, control.exe.mui), не «mmc.mui»
+    pr.muiPath = pr.folderPath + host + L".mui";
     pr.mui = GetFileAttributesW(pr.muiPath.c_str()) != INVALID_FILE_ATTRIBUTES;
     return pr;
-}
-
-bool EnResourcesReady(const std::wstring& sysDir, const wchar_t* host, std::wstring& why) {
-    std::wstring base(host);
-    size_t dot = base.rfind(L'.');
-    if (dot != std::wstring::npos) base = base.substr(0, dot);
-    std::wstring mui = sysDir + L"en-US\\" + base + L".mui";
-    if (GetFileAttributesW(mui.c_str()) != INVALID_FILE_ATTRIBUTES) return true;
-    if (GetFileAttributesW((sysDir + L"en-US\\").c_str()) == INVALID_FILE_ATTRIBUTES)
-        why = L"en-US";   // папки языковых ресурсов нет вообще
-    else
-        why = base;       // папка есть, но перевода именно этого модуля нет
-    return false;
 }
 
 static BYTE* RemoteModuleBase(DWORD pid, const wchar_t* dllPath) {
