@@ -54,7 +54,8 @@ static std::wstring NuGroupsOf(NuState* s) {
     for (int i = 0; i < n; ++i) if (ListView_GetCheckState(s->list, i)) sel.push_back(s->groups[i]);
     if (sel.empty()) return Tr(S_NEW_GROUPS_NONE);
     std::wstring r;
-    for (size_t i = 0; i < sel.size(); ++i) { if (i) r += L", "; r += sel[i]; }
+    // в подтверждении — пара «Administrators (Администраторы)»: видно и как в окне, и что уйдёт в Windows
+    for (size_t i = 0; i < sel.size(); ++i) { if (i) r += L", "; r += DisplayNamePair(sel[i]); }
     return r;
 }
 

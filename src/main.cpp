@@ -57,17 +57,30 @@ static HWND g_btnRefresh, g_btnNew, g_cbEn, g_tip;
 // Заголовок окна не переводится: по нему находят программу в списке задач и в скриптах.
 static const wchar_t kWindowTitle[] = L"Winuser-Auditor";
 
-// Кнопки системных оснасток: подпись — имя файла, тултип — «человеческое» имя оснастки.
-// host — процесс-оболочка снап-ина; запускаем её напрямую, а не через ShellExecute:
-// ассоциация .cpl/.msc в реестре под поднятыми правами и под WOW64 даёт SE_ERR_NOASSOC.
-struct Snap { const wchar_t* file; const wchar_t* host; StrId tip; HWND btn; };
+// Кнопки системных оснасток: label — подпись (не переводится, это имена оснасток), target —
+// файл в System32, shell-глагол shell:::{...} или маркер папки автозапуска, host — процесс-
+// оболочка. Оболочку запускаем напрямую, а не через ShellExecute: ассоциация .cpl/.msc в
+// реестре под поднятыми правами и под WOW64 даёт SE_ERR_NOASSOC. lang = TRUE означает, что
+// оснастку имеет смысл переводить на английский хуком (mmc/control); для explorer это бессмысленно:
+// строки shell берутся из пользовательского списка языков, а окно часто открывается в уже
+// работающем процессе explorer.
+struct Snap {
+    const wchar_t* label; const wchar_t* target; const wchar_t* host; BOOL lang; StrId tip; HWND btn;
+};
+// «Все элементы панели управления» одним списком, без категории — тот же способ, что и в
+// ярлыках из документации: глагол shell:::{21EC2020-3AEA-1069-A2DD-08002B30309D}.
+static const wchar_t kCpAllItems[] = L"shell:::{21EC2020-3AEA-1069-A2DD-08002B30309D}";
 static Snap g_snaps[] = {
-    {L"gpedit.msc",   L"mmc.exe",     S_TIP_GPEDIT,    nullptr},
-    {L"compmgmt.msc", L"mmc.exe",     S_TIP_COMPMGMT,  nullptr},
-    {L"secpol.msc",   L"mmc.exe",     S_TIP_SECPOL,    nullptr},
-    {L"sysdm.cpl",    L"control.exe", S_TIP_SYSDM,     nullptr},
-    {L"appwiz.cpl",   L"control.exe", S_TIP_APPWIZ,    nullptr},
-    {L"ncpa.cpl",     L"control.exe", S_TIP_NCPA,      nullptr}
+    {L"gpedit.msc",      L"gpedit.msc",      L"mmc.exe",     TRUE,  S_TIP_GPEDIT,    nullptr},
+    {L"compmgmt.msc",    L"compmgmt.msc",    L"mmc.exe",     TRUE,  S_TIP_COMPMGMT,  nullptr},
+    {L"secpol.msc",      L"secpol.msc",      L"mmc.exe",     TRUE,  S_TIP_SECPOL,    nullptr},
+    {L"sysdm.cpl",       L"sysdm.cpl",       L"control.exe", TRUE,  S_TIP_SYSDM,     nullptr},
+    {L"appwiz.cpl",      L"appwiz.cpl",      L"control.exe", TRUE,  S_TIP_APPWIZ,    nullptr},
+    {L"ncpa.cpl",        L"ncpa.cpl",        L"control.exe", TRUE,  S_TIP_NCPA,      nullptr},
+    {L"FireWall",        L"wf.msc",          L"mmc.exe",     TRUE,  S_TIP_WF,        nullptr},
+    {L"Control panel",   kCpAllItems,        L"explorer.exe", FALSE, S_TIP_CP,        nullptr},
+    {L"AStart",          L"@startup",        L"explorer.exe", FALSE, S_TIP_ASTART,    nullptr},
+    {L"AStart - all",    L"@commonstartup",  L"explorer.exe", FALSE, S_TIP_ASTART_ALL, nullptr}
 };
 static const int kSnapCount = int(sizeof(g_snaps) / sizeof(g_snaps[0]));
 static std::vector<Row> g_rows;
@@ -339,13 +352,17 @@ static int TextPx(const wchar_t* t) {
 }
 
 // ширина нижнего ряда кнопок: «Обновить», «Создать» и шесть оснасток
+// Ширина всего нижнего ряда. Ряд умеет переноситься на вторую строку, поэтому минимальная
+// ширина окна — примерно половина: иначе с десятью кнопками окно не влезало бы в 1024 px.
 static int BarWidth() {
     int pad = 6, w = pad;
     w += TextPx(Tr(S_BTN_REFRESH)) + 24 + pad;
     w += TextPx(Tr(S_BTN_NEW)) + 24 + pad * 2;
-    for (int i = 0; i < kSnapCount; ++i) w += TextPx(g_snaps[i].file) + 24 + pad;
+    for (int i = 0; i < kSnapCount; ++i) w += TextPx(g_snaps[i].label) + 24 + pad;
     w += TextPx(L"Force EN") + 30 + pad;   // галка внизу тоже часть ряда
-    return w + pad;
+    const int total = w + pad;
+    const int half = total / 2 + 80;
+    return half < 760 ? 760 : half;
 }
 
 static void AddTip(HWND btn, const wchar_t* text) {
@@ -392,31 +409,82 @@ static std::wstring SysDirSame() {
     return base + L"\\System32\\";
 }
 
+// Папка автозапуска: сначала реестровые Shell Folders (профиль может быть перенаправлен,
+// а %APPDATA% тогда врёт), потом переменные среды как резерв.
+static std::wstring StartupFolder(bool common) {
+    const wchar_t* val = common ? L"Common Startup" : L"Startup";
+    wchar_t buf[MAX_PATH * 2] = L"";
+    DWORD sz = sizeof(buf), typ = 0;
+    if (RegGetValueW(common ? HKEY_LOCAL_MACHINE : HKEY_CURRENT_USER,
+                     L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Shell Folders",
+                     val, RRF_RT_REG_SZ, &typ, buf, &sz) == ERROR_SUCCESS && buf[0]) return buf;
+    wchar_t base[MAX_PATH] = L"";
+    if (!GetEnvironmentVariableW(common ? L"ProgramData" : L"APPDATA", base, MAX_PATH) || !base[0])
+        return std::wstring();
+    return std::wstring(base) + L"\\Microsoft\\Windows\\Start Menu\\Programs\\Startup";
+}
+
+// Один честный разговор за сеанс: дальше про недоступность английского говорит только
+// строка состояния, иначе клики превратятся в череду окон.
+static bool g_flTalked = false;
+
+static void ForceEnTalk(const LangProbe& pr, const std::wstring& exe, const wchar_t* host,
+                        const ForcedLaunch* r, bool atToggle) {
+    if (!atToggle && g_flTalked) return;
+    g_flTalked = true;
+    std::wstring body;
+    if (!pr.installed) body += std::wstring(Tr(S_FL_WHY_LANG)) + L"\r\n";
+    if (!pr.folder) body += Fmt(S_FL_WHY_FOLDER, pr.folderPath.c_str()) + L"\r\n";
+    else if (!pr.mui) body += Fmt(S_FL_WHY_MUI, pr.muiPath.c_str()) + L"\r\n";
+    if (r) body += Fmt(S_FL_INJECT, r->stage ? r->stage : L"?", (unsigned long)r->err,
+                       NetErrText(r->err).c_str()) + L"\r\n";
+    if (!atToggle) body += Tr(S_FL_NOTE);
+    const int our = int(sizeof(void*) == 8 ? 64 : 32);
+    body += L"\r\n\r\n" + Fmt(S_FL_TECH, our, PeBitness(exe), exe.c_str(), HookFilePath().c_str());
+    MessageBoxW(g_wnd, body.c_str(), Tr(S_FL_DIAG_TITLE), MB_OK | MB_ICONINFORMATION);
+}
+
 // Оснастка — отдельный процесс; её отсутствие (Home-редакции) не должно ронять программу
-static void RunSnap(const wchar_t* file, const wchar_t* host) {
-    const std::wstring dir = g_forceEn ? SysDirSame() : SysDir();
-    std::wstring target = dir + file, exe = dir + host;
+static void RunSnap(const Snap& sn) {
+    std::wstring target = sn.target;
+    const bool verb = target.compare(0, 9, L"shell:::{") == 0;
+    const bool startup = target == L"@startup" || target == L"@commonstartup";
+    if (startup) {
+        target = StartupFolder(target == L"@commonstartup");
+        if (target.empty()) {
+            MessageBoxW(g_wnd, Tr(S_SNAP_STARTUP_FAIL), Tr(S_ERR_TITLE), MB_ICONERROR);
+            return;
+        }
+        if (GetFileAttributesW(target.c_str()) == INVALID_FILE_ATTRIBUTES)
+            CreateDirectoryW(target.c_str(), nullptr);   // папку могли удалить — восстанавливаем
+    }
+    const bool injectable = sn.lang != FALSE;
+    const std::wstring dir = (g_forceEn && injectable) ? SysDirSame() : SysDir();
+    std::wstring exe = dir + sn.host, full = (verb || startup) ? target : dir + target;
     if (GetFileAttributesW(exe.c_str()) == INVALID_FILE_ATTRIBUTES ||
-        GetFileAttributesW(target.c_str()) == INVALID_FILE_ATTRIBUTES) {
-        MessageBoxW(g_wnd, Fmt(S_SNAP_MISSING, file, dir.c_str()).c_str(), Tr(S_ERR_TITLE), MB_ICONERROR);
+        (!verb && GetFileAttributesW(full.c_str()) == INVALID_FILE_ATTRIBUTES)) {
+        MessageBoxW(g_wnd, Fmt(S_SNAP_MISSING, sn.label, dir.c_str()).c_str(), Tr(S_ERR_TITLE), MB_ICONERROR);
         return;
     }
-    std::wstring cmd = L"\"" + exe + L"\" \"" + target + L"\"";
+    // explorer капризен к кавычкам в глаголах shell:::, пути с пробелами ими защищаем
+    std::wstring cmd = L"\"" + exe + L"\"" + (verb ? L" " + target : L" \"" + full + L"\"");
     // Force EN: язык заявляется дочернему процессу до старта его основного потока
-    if (g_forceEn) {
-        std::wstring why;
-        if (!EnResourcesReady(dir, host, why)) {
-            SetWindowTextW(g_status, Fmt(S_SNAP_EN_RES, why.c_str(), dir.c_str()).c_str());
+    if (g_forceEn && injectable) {
+        const LangProbe pr = ProbeEn(dir, sn.host);
+        if (!pr.installed || !pr.mui) {
+            SetWindowTextW(g_status, Fmt(S_SNAP_EN_RES, sn.host, pr.muiPath.c_str()).c_str());
+            ForceEnTalk(pr, exe, sn.host, nullptr, false);
         } else {
             ForcedLaunch r = RunForcedLang(exe, cmd, dir, L"en-US");
             if (!r.launched) {
-                MessageBoxW(g_wnd, Fmt(S_SNAP_FAIL, file, (unsigned long)r.err, NetErrText(r.err).c_str()).c_str(),
-                            Tr(S_ERR_TITLE), MB_ICONERROR);
+                MessageBoxW(g_wnd, Fmt(S_SNAP_FAIL, sn.label, (unsigned long)r.err,
+                                       NetErrText(r.err).c_str()).c_str(), Tr(S_ERR_TITLE), MB_ICONERROR);
                 return;
             }
             SetWindowTextW(g_status,
-                           r.applied ? Fmt(S_SNAP_EN_OK, file).c_str()
+                           r.applied ? Fmt(S_SNAP_EN_OK, sn.label).c_str()
                                      : Fmt(S_SNAP_EN_FAIL, r.stage ? r.stage : L"?", (unsigned long)r.err).c_str());
+            if (!r.applied) ForceEnTalk(pr, exe, sn.host, &r, false);
             return;
         }
     }
@@ -427,7 +495,7 @@ static void RunSnap(const wchar_t* file, const wchar_t* host) {
     PROCESS_INFORMATION pi = {};
     if (!CreateProcessW(exe.c_str(), &cmd[0], nullptr, nullptr, FALSE, 0, nullptr, dir.c_str(), &si, &pi)) {
         DWORD e = GetLastError();
-        MessageBoxW(g_wnd, Fmt(S_SNAP_FAIL, file, (unsigned long)e, NetErrText(e).c_str()).c_str(),
+        MessageBoxW(g_wnd, Fmt(S_SNAP_FAIL, sn.label, (unsigned long)e, NetErrText(e).c_str()).c_str(),
                     Tr(S_ERR_TITLE), MB_ICONERROR);
         return;
     }
@@ -689,7 +757,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         AddTip(g_btnRefresh, Tr(S_TIP_REFRESH));
         AddTip(g_btnNew, Tr(S_TIP_NEW));
         for (int i = 0; i < kSnapCount; ++i) {
-            g_snaps[i].btn = MkBtn(h, g_snaps[i].file, BTN_SNAP + i, hi);
+            g_snaps[i].btn = MkBtn(h, g_snaps[i].label, BTN_SNAP + i, hi);
             SendMessageW(g_snaps[i].btn, WM_SETFONT, (WPARAM)g_font, TRUE);
             AddTip(g_snaps[i].btn, Tr(g_snaps[i].tip));
         }
@@ -716,17 +784,22 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         if (old) SelectObject(dc, old);
         ReleaseDC(h, dc);
         int bh = tm.tmHeight + 14, pad = 6;
-        int by = rc.bottom - statusH - bh - pad;
+        int by = rc.bottom - statusH - bh - pad;   // нижняя строка ряда; строки растут вверх
         int x = pad;
-        int wr = TextPx(Tr(S_BTN_REFRESH)) + 24, wn = TextPx(Tr(S_BTN_NEW)) + 24;
-        MoveWindow(g_btnRefresh, x, by, wr, bh, TRUE);                         x += wr + pad;
-        MoveWindow(g_btnNew, x, by, wn, bh, TRUE);                             x += wn + pad * 2;
-        for (int i = 0; i < kSnapCount; ++i) {
-            int w = TextPx(g_snaps[i].file) + 24;
-            MoveWindow(g_snaps[i].btn, x, by, w, bh, TRUE);
-            x += w + pad;
+        struct Place {
+            HWND hw; int w;
+        };
+        std::vector<Place> items;
+        items.push_back({ g_btnRefresh, TextPx(Tr(S_BTN_REFRESH)) + 24 });
+        items.push_back({ g_btnNew, TextPx(Tr(S_BTN_NEW)) + 24 });
+        x += pad;   // небольшой зазор перед оснастками
+        for (int i = 0; i < kSnapCount; ++i) items.push_back({ g_snaps[i].btn, TextPx(g_snaps[i].label) + 24 });
+        items.push_back({ g_cbEn, TextPx(L"Force EN") + 30 });
+        for (size_t i = 0; i < items.size(); ++i) {
+            if (x > pad && x + items[i].w > rc.right - pad) { by -= bh + 2; x = pad; }
+            MoveWindow(items[i].hw, x, by, items[i].w, bh, TRUE);
+            x += items[i].w + pad;
         }
-        MoveWindow(g_cbEn, x, by, TextPx(L"Force EN") + 30, bh, TRUE);
         MoveWindow(g_list, 0, 0, rc.right, by - pad, TRUE);
         if (wp != SIZE_MINIMIZED) ScheduleSave();
         return 0;
@@ -840,6 +913,11 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                 SetEnglishNames(on);
                 SaveUi();
                 Refresh();          // колонка «Группы» перерисовывается сразу
+                if (on) {           // сразу сказать, если оснастки перевести нечем
+                    const std::wstring dir = SysDirSame();
+                    const LangProbe pr = ProbeEn(dir, L"mmc.exe");
+                    if (!pr.installed || !pr.mui) ForceEnTalk(pr, dir + L"mmc.exe", L"mmc.exe", nullptr, true);
+                }
             }
             break;
         }
@@ -847,7 +925,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         default: {
             int id = LOWORD(wp);
             if (id >= BTN_SNAP && id < BTN_SNAP + kSnapCount)
-                RunSnap(g_snaps[id - BTN_SNAP].file, g_snaps[id - BTN_SNAP].host);
+                RunSnap(g_snaps[id - BTN_SNAP]);
             break;
         }
         }

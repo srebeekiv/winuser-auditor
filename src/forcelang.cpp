@@ -2,6 +2,8 @@
 
 #include <tlhelp32.h>
 
+#include <cstring>   // memcpy в PeBitness
+
 #include <cstdio>
 #include <vector>
 
@@ -9,6 +11,8 @@
 #define IDR_LANGHOOK_X64 102
 #define HOOK_EXPORT "ApplyLangW"
 #define STAGE_WAIT 5000   // мс на удалённый поток: зависнуть из-за хука оснастка не должна
+
+static std::wstring g_hookPath;   // куда извлекали хук — для диагностики
 
 static const wchar_t* kHookName =
 #ifdef _WIN64
@@ -57,10 +61,68 @@ static std::wstring EnsureHookFile(DWORD& err) {
     std::wstring path = dir + kHookName;
     WIN32_FILE_ATTRIBUTE_DATA fa = {};
     if (GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &fa) &&
-        fa.nFileSizeLow == size && fa.nFileSizeHigh == 0) return path;
+        fa.nFileSizeLow == size && fa.nFileSizeHigh == 0) { g_hookPath = path; return path; }
     if (!WriteFileAll(path, data, size)) { err = GetLastError(); return std::wstring(); }
     err = 0;
+    g_hookPath = path;
     return path;
+}
+
+std::wstring HookFilePath() { return g_hookPath; }
+
+// en-US ищется именно в машинном списке языков: он означает «в образе Windows есть
+// английские MUI-ресурсы». Пользовательский и системный списки могут быть русскими и при
+// установленном пакете — по ним судить нельзя.
+// GetMachinePreferredUILanguages нет в заголовках MinGW (в Windows SDK есть), берём из
+// kernel32 на ходу — функция там с Vista.
+typedef BOOL(WINAPI* GetMpulFn)(DWORD, PULONG, PZZWSTR, PULONG);
+
+static bool MachineHasEnUs() {
+    GetMpulFn fn = reinterpret_cast<GetMpulFn>(
+        GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "GetMachinePreferredUILanguages"));
+    if (!fn) return true;   // проверить нечем: не считаем это отсутствием пакета
+    ULONG n = 0, chars = 0;
+    if (!fn(MUI_LANGUAGE_NAME, &n, nullptr, &chars) || !chars) return false;
+    std::vector<wchar_t> buf(chars + 2, L'\0');
+    n = 0;
+    if (!fn(MUI_LANGUAGE_NAME, &n, &buf[0], &chars)) return false;
+    for (const wchar_t* p = &buf[0]; *p; p += wcslen(p) + 1)
+        if (_wcsicmp(p, L"en-US") == 0 || _wcsicmp(p, L"en") == 0) return true;
+    return false;
+}
+
+int PeBitness(const std::wstring& path) {
+    HANDLE f = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                           FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return 0;
+    BYTE head[0x200] = {};
+    DWORD got = 0;
+    int bits = 0;
+    if (ReadFile(f, head, sizeof(head), &got, nullptr) && got > 0x40 && head[0] == 'M' && head[1] == 'Z') {
+        DWORD pe = 0;
+        memcpy(&pe, head + 0x3c, sizeof(pe));
+        if (pe + 6 <= got) {
+            WORD machine = 0;
+            memcpy(&machine, head + pe + 4, sizeof(machine));
+            if (machine == 0x8664) bits = 64;
+            else if (machine == 0x14c) bits = 32;
+        }
+    }
+    CloseHandle(f);
+    return bits;
+}
+
+LangProbe ProbeEn(const std::wstring& sysDir, const wchar_t* host) {
+    LangProbe pr;
+    pr.installed = MachineHasEnUs();
+    pr.folderPath = sysDir + L"en-US\\";
+    pr.folder = GetFileAttributesW(pr.folderPath.c_str()) != INVALID_FILE_ATTRIBUTES;
+    std::wstring base(host);
+    size_t dot = base.rfind(L'.');
+    if (dot != std::wstring::npos) base = base.substr(0, dot);
+    pr.muiPath = pr.folderPath + base + L".mui";
+    pr.mui = GetFileAttributesW(pr.muiPath.c_str()) != INVALID_FILE_ATTRIBUTES;
+    return pr;
 }
 
 bool EnResourcesReady(const std::wstring& sysDir, const wchar_t* host, std::wstring& why) {

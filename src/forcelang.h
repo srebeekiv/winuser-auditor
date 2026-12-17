@@ -29,6 +29,22 @@ struct ForcedLaunch {
 // всего, откроется на языке системы.
 bool EnResourcesReady(const std::wstring& sysDir, const wchar_t* host, std::wstring& why);
 
+// Три независимые причины, по которой английского интерфейса оснастки не будет.
+struct LangProbe {
+    bool installed = false;   // en-US есть в машинном списке MUI-языков (пакет установлен)
+    bool folder = false;      // есть папка <System32>\en-US
+    bool mui = false;         // есть <System32>\en-US\<host>.mui
+    std::wstring folderPath, muiPath;
+};
+
+LangProbe ProbeEn(const std::wstring& sysDir, const wchar_t* host);
+
+// Разрядность PE-файла: 32 / 64 / 0 (не читается). Внедрение возможно только в свой размер.
+int PeBitness(const std::wstring& path);
+
+// Куда извлечён хук (пусто — ещё не извлекался); нужно для окна диагностики.
+std::wstring HookFilePath();
+
 // Запуск cmdLine (exe уже с кавычками в начале) с языком lang (L"en-US").
 // Любая неудача инжекта не мешает запуску: поток всё равно резюмируется,
 // applied = false — вызывающий покажет пояснение.

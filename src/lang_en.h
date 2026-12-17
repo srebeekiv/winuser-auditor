@@ -299,6 +299,18 @@
   X(SNAP_EN_FAIL, L"Force EN did not apply (stage %ls, code %lu) — the snap-in opened in the system language") \
   X(CTX_ST_DISABLED, L"Account is disabled") \
   X(CTX_ST_NEVER, L"Password never expires") \
-  X(CTX_ST_LOCKED, L"Account is locked out")
+  X(CTX_ST_LOCKED, L"Account is locked out") \
+  X(TIP_WF, L"Windows Firewall with Advanced Security (wf.msc)") \
+  X(TIP_CP, L"Control Panel opened as the full item list, without Category view") \
+  X(TIP_ASTART, L"Startup folder of the current user — shortcuts that run at sign-in") \
+  X(TIP_ASTART_ALL, L"Common startup folder — shortcuts for every account on the machine") \
+  X(SNAP_STARTUP_FAIL, L"Cannot find the startup folder (%ls) — check the Explorer\\Shell Folders registry key") \
+  X(FL_DIAG_TITLE, L"Force EN: English snap-in user interface is unavailable") \
+  X(FL_WHY_LANG, L"en-US is not installed as a Windows language pack — it is missing from the machine MUI language list. There is nothing to fill an English interface with: the .exe files keep English strings, while localization is loaded from .mui files.") \
+  X(FL_WHY_FOLDER, L"Language resources folder is missing: %ls") \
+  X(FL_WHY_MUI, L"No English translation of the host module: %ls") \
+  X(FL_INJECT, L"The hook did not apply the language in the child process: stage %ls, code %lu (%ls)") \
+  X(FL_NOTE, L"Built-in group names inside this program are still shown in English — that works without a language pack.") \
+  X(FL_TECH, L"We are: %d-bit, target: %d-bit\r\nHost: %ls\r\nHook: %ls")
 
 #endif
