@@ -384,11 +384,27 @@ static HWND MkBtn(HWND h, const wchar_t* text, int id, HINSTANCE hi) {
 // Нативная системная папка. У 32-битного процесса на x64 System32 перенаправляется в
 // SysWOW64, а снап-ины и их 64-битные оболочки живут в настоящем System32: для WOW64
 // там есть виртуальный alias SysNative (XP x64/Vista и новее).
+// Корень Windows. GetWindowsDirectory на сервере терминальных сессий возвращает ПЕРСОНАЛЬНЫЙ
+// каталог Windows пользователя (C:\Users\<name>\WINDOWS), где нет ни explorer.exe, ни mmc.exe,
+// ни control.exe — оттуда и «Host program is missing» на Windows Server 2012. Берём системный
+// каталог через GetSystemWindowsDirectory, затем %SystemRoot%, и только потом GetWindowsDirectory.
+static const std::wstring& WinDir() {
+    static std::wstring cached;
+    if (!cached.empty()) return cached;
+    wchar_t buf[MAX_PATH] = L"";
+    UINT n = GetSystemWindowsDirectoryW(buf, MAX_PATH);
+    if (!n || n >= MAX_PATH) n = GetEnvironmentVariableW(L"SystemRoot", buf, MAX_PATH);
+    if (!n || n >= MAX_PATH) n = GetWindowsDirectoryW(buf, MAX_PATH);
+    cached = (n && n < MAX_PATH) ? std::wstring(buf) : L"C:\\Windows";
+    if (cached.back() != L'\\') cached += L'\\';
+    return cached;
+}
+
 static const std::wstring& SysDir() {
     static std::wstring cached;
     if (!cached.empty()) return cached;
-    wchar_t win[MAX_PATH] = L"";
-    std::wstring base = GetWindowsDirectoryW(win, MAX_PATH) ? std::wstring(win) : L"C:\\Windows";
+    std::wstring base = WinDir();
+    if (!base.empty() && base.back() == L'\\') base.pop_back();
     BOOL wow = FALSE;
     typedef BOOL(WINAPI* IsWowFn)(HANDLE, PBOOL);
     IsWowFn isWow = reinterpret_cast<IsWowFn>(GetProcAddress(GetModuleHandleW(L"kernel32.dll"),
@@ -401,11 +417,12 @@ static const std::wstring& SysDir() {
     return cached;
 }
 
-// Копия System32 той же битности, что и мы: внедриться можно только в процесс своего
-// размера, поэтому 32-битная сборка на x64 в режиме Force EN открывает 32-битный хост.
+// System32 той же битности, что и наш exe: из 32-битного процесса на x64 путь «System32»
+// виртуализуется в SysWOW64, и это ровно то, что нужно — внедриться можно только в процесс
+// своего размера.
 static std::wstring SysDirSame() {
-    wchar_t win[MAX_PATH] = L"";
-    std::wstring base = GetWindowsDirectoryW(win, MAX_PATH) ? std::wstring(win) : L"C:\\Windows";
+    std::wstring base = WinDir();
+    if (!base.empty() && base.back() == L'\\') base.pop_back();
     return base + L"\\System32\\";
 }
 
@@ -447,13 +464,7 @@ static void ForceEnTalk(const LangProbe& pr, const std::wstring& exe, const wcha
 // Оболочка оснастки живёт не только в System32: explorer.exe лежит в корне %WINDIR%, а
 // mmc.exe и control.exe — в System32 (у 32-битной сборки — в SysWOW64).
 static std::wstring HostPath(const std::wstring& dir, const wchar_t* host) {
-    std::wstring win = dir;
-    size_t last = win.find_last_of(L"\\");
-    if (last != std::wstring::npos) {
-        size_t prev = win.find_last_of(L"\\", last - 1);
-        if (prev != std::wstring::npos) win = win.substr(0, prev + 1);
-    }
-    const std::wstring a = dir + host, b = win + host;
+    const std::wstring a = dir + host, b = WinDir() + host;
     if (GetFileAttributesW(a.c_str()) != INVALID_FILE_ATTRIBUTES) return a;
     if (GetFileAttributesW(b.c_str()) != INVALID_FILE_ATTRIBUTES) return b;
     return a;   // несуществующий путь — его и покажем в сообщении
