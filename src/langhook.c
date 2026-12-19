@@ -1,7 +1,8 @@
 // langhook.c — DLL для Force EN. Встраивается в exe как ресурс и извлекается во
 // временную папку только когда опция включена. Вызывается удалённым потоком в
-// целевом процессе и выставляет ему процессный список предпочтительных UI-языков,
-// после чего MUI-ресурсы оснастка начитывает уже на этом языке.
+// целевом процессе и выставляет предпочтительные UI-языки сначала процессу, а затем
+// и потокам: ресурсы выбираются по списку ТЕКУЩЕГО ПОТОКА, а процессный список
+// подхватывают только те потоки, у которых своего списка нет.
 //
 // Никакого CRT, одна зависимость — kernel32 (SetProcessPreferredUILanguages есть
 // с Vista). Компилируется дважды: x86 и x64, — внедриться можно только в процесс
@@ -9,9 +10,14 @@
 #include <windows.h>
 
 
+static PCZZWSTR g_langs = NULL;      // список, заданный первым успешным ApplyLangW
+
 BOOL WINAPI DllMain(HINSTANCE h, DWORD reason, LPVOID reserved) {
-    (void)reserved;
-    if (reason == DLL_PROCESS_ATTACH) DisableThreadLibraryCalls(h);
+    (void)h; (void)reserved;
+    // DisableThreadLibraryCalls здесь вызывать нельзя: каждому новому потоку целевого
+    // процесса нужен свой потоковый список, иначе оснастка наполовину останется русской.
+    if (reason == DLL_THREAD_ATTACH && g_langs)
+        SetThreadPreferredUILanguages(MUI_LANGUAGE_NAME, g_langs, NULL);
     return TRUE;
 }
 
@@ -44,5 +50,8 @@ BOOL WINAPI ApplyLangW(LPVOID lpParameter) {
     if (chars > (ULONG)(sizeof(buf) / sizeof(buf[0]))) return FALSE;
     n = 0; chars = (ULONG)(sizeof(buf) / sizeof(buf[0]));
     if (!GetProcessPreferredUILanguages(MUI_LANGUAGE_NAME, &n, buf, &chars)) return FALSE;
-    return n >= 1 && CiEq(buf, langs);
+    if (!(n >= 1 && CiEq(buf, langs))) return FALSE;
+    g_langs = langs;                                   // для DLL_THREAD_ATTACH
+    SetThreadPreferredUILanguages(MUI_LANGUAGE_NAME, langs, NULL);   // этот поток
+    return TRUE;
 }

@@ -294,7 +294,7 @@
   X(TIP_SYSDM, L"System Properties — computer name, remote desktop, environment variables (sysdm.cpl)") \
   X(TIP_APPWIZ, L"Programs and Features — install and uninstall software (appwiz.cpl)") \
   X(TIP_NCPA, L"Network Connections — adapters and their settings (ncpa.cpl)") \
-  X(TIP_FORCE_EN, L"Windows snap-ins will start with an English user interface: the process is created suspended, gets SetProcessPreferredUILanguages=en-US and only then runs. English (en-US) language resources must be installed. Built-in group names in this program are shown in English too (Администраторы -> Administrators), while changes still use their real names.") \
+  X(TIP_FORCE_EN, L"Windows snap-ins will start with an English user interface: the process is created suspended, gets SetProcessPreferredUILanguages=en-US and only then runs. English (en-US) language resources must be installed. While the option is on, Explorer windows open in their own process (/separate), so their context menus are English too; built-in group names in this program are shown in English as well (Администраторы -> Administrators), while changes still use their real names.") \
   X(SNAP_EN_RES, L"No English resources for %ls found in %ls — the snap-in will open in the system language") \
   X(SNAP_EN_OK, L"%ls: English user interface applied") \
   X(SNAP_EN_FAIL, L"Force EN did not apply (stage %ls, code %lu) — the snap-in opened in the system language") \

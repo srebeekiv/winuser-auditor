@@ -217,12 +217,32 @@ ForcedLaunch RunForcedLang(const std::wstring& exe, const std::wstring& cmdLine,
             break;
         }
         DWORD code = 0;
+        LPVOID applyFn = reinterpret_cast<LPVOID>(rBase + rva);
         bool ok = RemoteCall(pi.hProcess,
-                             reinterpret_cast<LPTHREAD_START_ROUTINE>(rBase + rva), rLang, err, &code);
-        VirtualFreeEx(pi.hProcess, rLang, 0, MEM_RELEASE);
-        if (!ok) { out.err = err; out.stage = (wchar_t*)L"apply"; break; }
+                             reinterpret_cast<LPTHREAD_START_ROUTINE>(applyFn), rLang, err, &code);
+        if (!ok) {
+            VirtualFreeEx(pi.hProcess, rLang, 0, MEM_RELEASE);
+            out.err = err; out.stage = (wchar_t*)L"apply"; break;
+        }
         out.applied = code != 0;
         if (!out.applied) out.stage = (wchar_t*)L"setpul";
+        // Язык процесса виден только потокам, у которых нет своего списка, а интерфейс
+        // оснастки строит первичный поток — ему тот же вызов ставится APC, который
+        // выполнится на нём при первом alertable-ожидании. Блок под параметр не
+        // освобождается: поток прочитает его позже, после нашего выхода. 12 байт на
+        // запуск — размен на то, что панель свойств окажется английской целиком.
+        if (out.applied) {
+            LPVOID rApc = VirtualAllocEx(pi.hProcess, nullptr, langBytes, MEM_COMMIT | MEM_RESERVE,
+                                         PAGE_READWRITE);
+            if (rApc && WriteProcessMemory(pi.hProcess, rApc, &buf[0], langBytes, nullptr)) {
+                if (!QueueUserAPC(reinterpret_cast<PAPCFUNC>(applyFn), pi.hThread,
+                                  reinterpret_cast<ULONG_PTR>(rApc)))
+                    VirtualFreeEx(pi.hProcess, rApc, 0, MEM_RELEASE);
+            } else if (rApc) {
+                VirtualFreeEx(pi.hProcess, rApc, 0, MEM_RELEASE);
+            }
+        }
+        VirtualFreeEx(pi.hProcess, rLang, 0, MEM_RELEASE);
     } while (false);
 
     ResumeThread(pi.hThread);

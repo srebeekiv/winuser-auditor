@@ -78,9 +78,9 @@ static Snap g_snaps[] = {
     {L"appwiz.cpl",      L"appwiz.cpl",      L"control.exe", TRUE,  S_TIP_APPWIZ,    nullptr},
     {L"ncpa.cpl",        L"ncpa.cpl",        L"control.exe", TRUE,  S_TIP_NCPA,      nullptr},
     {L"FireWall",        L"wf.msc",          L"mmc.exe",     TRUE,  S_TIP_WF,        nullptr},
-    {L"Control panel",   kCpAllItems,        L"explorer.exe", FALSE, S_TIP_CP,        nullptr},
-    {L"AStart",          L"@startup",        L"explorer.exe", FALSE, S_TIP_ASTART,    nullptr},
-    {L"AStart - all",    L"@commonstartup",  L"explorer.exe", FALSE, S_TIP_ASTART_ALL, nullptr}
+    {L"Control panel",   kCpAllItems,        L"explorer.exe", TRUE,  S_TIP_CP,        nullptr},
+    {L"AStart",          L"@startup",        L"explorer.exe", TRUE,  S_TIP_ASTART,    nullptr},
+    {L"AStart - all",    L"@commonstartup",  L"explorer.exe", TRUE,  S_TIP_ASTART_ALL, nullptr}
 };
 static const int kSnapCount = int(sizeof(g_snaps) / sizeof(g_snaps[0]));
 static std::vector<Row> g_rows;
@@ -506,7 +506,13 @@ static void RunSnap(const Snap& sn) {
         // перечислять не берёмся. Решение принимает загрузчик MUI внутри дочернего процесса,
         // а проверка ресурсов осталась только как объяснение в окне диагностики.
         const LangProbe pr = ProbeEn(dir, sn.host);
-        const ForcedLaunch r = RunForcedLang(exe, cmd, dir, L"en-US");
+        // Окно проводника при обычном запуске создаёт уже работающий shell-процесс, и
+        // заявить язык постфактум ему нельзя. /separate просит отдельный процесс только
+        // под это окно — внедряемся в него, оболочка пользователя не трогается.
+        std::wstring fcmd = cmd;
+        if ((startup || verb) && lstrcmpiW(sn.host, L"explorer.exe") == 0)
+            fcmd = L"\"" + exe + L"\" \"/separate," + target + L"\"";
+        const ForcedLaunch r = RunForcedLang(exe, fcmd, dir, L"en-US");
         if (!r.launched) {
             MessageBoxW(g_wnd, Fmt(S_SNAP_FAIL, sn.label, (unsigned long)r.err,
                                    NetErrText(r.err).c_str()).c_str(), Tr(S_ERR_TITLE), MB_ICONERROR);
