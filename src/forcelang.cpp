@@ -16,9 +16,9 @@ static std::wstring g_hookPath;   // куда извлекали хук — дл
 
 static const wchar_t* kHookName =
 #ifdef _WIN64
-    L"winuser-auditor-langhook-x64.dll";
+    L"winuser-auditor-langhook-0.9.6-x64.dll";
 #else
-    L"winuser-auditor-langhook-x86.dll";
+    L"winuser-auditor-langhook-0.9.6-x86.dll";
 #endif
 
 static bool ReadRes(DWORD id, const void*& data, DWORD& size) {
@@ -247,6 +247,11 @@ ForcedLaunch RunForcedLang(const std::wstring& exe, const std::wstring& cmdLine,
 
     ResumeThread(pi.hThread);
     CloseHandle(pi.hThread);
+    // Упавший на старте процесс иначе исчезает молча: коротко ждём и запоминаем код выхода.
+    if (WaitForSingleObject(pi.hProcess, 700) == WAIT_OBJECT_0) {
+        out.exited = true;
+        GetExitCodeProcess(pi.hProcess, &out.exitCode);
+    }
     CloseHandle(pi.hProcess);
     return out;
 }

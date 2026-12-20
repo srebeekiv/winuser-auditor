@@ -329,6 +329,7 @@
   X(CMD_STARTED, L"CMD started as %ls") \
   X(CMD_FORGOT, L"The saved password has been deleted.") \
   X(CMD_SAVEFAIL, L"CMD was started, but the password could not be saved (code %lu)") \
-  X(CMD_LOADFAIL, L"Cannot decrypt the saved password (code %lu) — type the password again.")
+  X(CMD_LOADFAIL, L"Cannot decrypt the saved password (code %lu) — type the password again.") \
+  X(SNAP_DIED, L"%ls: the process exited right after start (code 0x%08lX), no window.\r\nHost: %ls\r\nClear Force EN and try again; if the snap-in opens that way, the language hook is the cause.")
 
 #endif

@@ -22,6 +22,8 @@
 struct ForcedLaunch {
     bool launched = false;   // процесс оснастки создан
     bool applied = false;    // язык заявлен в нём до старта основного потока
+    bool exited = false;     // процесс завершился в первые ~0.7 с после запуска
+    DWORD exitCode = 0;      // его код выхода
     DWORD err = 0;           // код ошибки последней неудавшейся ступени
     const wchar_t* stage = nullptr;  // короткое имя ступени: hook / create / alloc / write / loadlib / export / apply
 };

@@ -11,6 +11,19 @@
 
 
 static PCZZWSTR g_langs = NULL;      // список, заданный первым успешным ApplyLangW
+static wchar_t g_store[6 * 85 + 2];  // собственная копия списка: память инжектора освобождается сразу
+
+// Копирует ZZWSTR в g_store (параметр живёт в чужой памяти, которую инжектор скоро освободит —
+// указатель на неё в DLL_THREAD_ATTACH роняет каждый новый поток цели).
+static int KeepLangs(PCZZWSTR langs) {
+    const size_t n = sizeof(g_store) / sizeof(g_store[0]);
+    for (size_t i = 0; i < n; ++i) {
+        g_store[i] = langs[i];
+        if (i == 0 && !langs[0]) return 0;
+        if (i > 0 && !langs[i] && !langs[i - 1]) { g_langs = g_store; return 1; }
+    }
+    return 0;
+}
 
 BOOL WINAPI DllMain(HINSTANCE h, DWORD reason, LPVOID reserved) {
     (void)h; (void)reserved;
@@ -51,7 +64,7 @@ BOOL WINAPI ApplyLangW(LPVOID lpParameter) {
     n = 0; chars = (ULONG)(sizeof(buf) / sizeof(buf[0]));
     if (!GetProcessPreferredUILanguages(MUI_LANGUAGE_NAME, &n, buf, &chars)) return FALSE;
     if (!(n >= 1 && CiEq(buf, langs))) return FALSE;
-    g_langs = langs;                                   // для DLL_THREAD_ATTACH
+    if (!KeepLangs(langs)) return FALSE;               // для DLL_THREAD_ATTACH
     SetThreadPreferredUILanguages(MUI_LANGUAGE_NAME, langs, NULL);   // этот поток
     return TRUE;
 }

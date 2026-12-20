@@ -530,6 +530,10 @@ static void RunSnap(const Snap& sn) {
                        r.applied ? Fmt(S_SNAP_EN_OK, sn.label).c_str()
                                  : Fmt(S_SNAP_EN_FAIL, r.stage ? r.stage : L"?", (unsigned long)r.err).c_str());
         if (!r.applied) ForceEnTalk(pr, exe, host, &r, false);
+        // explorer /separate вправе сразу завершиться с кодом 0 (передал окно и вышел); остальное — тревога
+        if (r.exited && (r.exitCode != 0 || lstrcmpiW(host, L"explorer.exe") != 0))
+            MessageBoxW(g_wnd, Fmt(S_SNAP_DIED, sn.label, (unsigned long)r.exitCode, exe.c_str()).c_str(),
+                        Tr(S_ERR_TITLE), MB_ICONWARNING);
         return;
     }
     STARTUPINFOW si = {};
