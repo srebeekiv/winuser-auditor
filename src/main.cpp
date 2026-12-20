@@ -22,6 +22,7 @@
 #include "patch.h"
 #include "forcelang.h"
 #include "runas.h"
+#include "uilang.h"
 #include "res.h"
 #include "wellknown.h"
 
@@ -79,9 +80,9 @@ static Snap g_snaps[] = {
     {L"gpedit.msc",      L"gpedit.msc",      L"mmc.exe",     TRUE,  S_TIP_GPEDIT,    nullptr},
     {L"compmgmt.msc",    L"compmgmt.msc",    L"mmc.exe",     TRUE,  S_TIP_COMPMGMT,  nullptr},
     {L"secpol.msc",      L"secpol.msc",      L"mmc.exe",     TRUE,  S_TIP_SECPOL,    nullptr},
-    {L"sysdm.cpl",       L"sysdm.cpl",       L"control.exe", TRUE,  S_TIP_SYSDM,     nullptr, L"rundll32.exe", L"shell32.dll,Control_RunDLL sysdm.cpl"},
-    {L"appwiz.cpl",      L"appwiz.cpl",      L"control.exe", TRUE,  S_TIP_APPWIZ,    nullptr, L"explorer.exe", L"shell:::{7b81be6a-ce2b-4676-a29e-eb907a5126c0}"},
-    {L"ncpa.cpl",        L"ncpa.cpl",        L"control.exe", TRUE,  S_TIP_NCPA,      nullptr, L"explorer.exe", L"shell:::{7007ACC7-3202-11D1-AAD2-00805FC1270E}"},
+    {L"sysdm.cpl",       L"sysdm.cpl",       L"control.exe", TRUE,  S_TIP_SYSDM,     nullptr},
+    {L"appwiz.cpl",      L"appwiz.cpl",      L"control.exe", TRUE,  S_TIP_APPWIZ,    nullptr, L"explorer.exe", L"shell:::{26EE0668-A00A-44D7-9371-BEB064C98683}\\8\\::{7b81be6a-ce2b-4676-a29e-eb907a5126c0}"},
+    {L"ncpa.cpl",        L"ncpa.cpl",        L"control.exe", TRUE,  S_TIP_NCPA,      nullptr, L"explorer.exe", L"shell:::{26EE0668-A00A-44D7-9371-BEB064C98683}\\3\\::{7007ACC7-3202-11D1-AAD2-00805FC1270E}"},
     {L"FireWall",        L"wf.msc",          L"mmc.exe",     TRUE,  S_TIP_WF,        nullptr},
     {L"Control panel",   kCpAllItems,        L"explorer.exe", TRUE,  S_TIP_CP,        nullptr},
     {L"AStart",          L"@startup",        L"explorer.exe", TRUE,  S_TIP_ASTART,    nullptr},
@@ -100,9 +101,17 @@ enum {
     IDM_HIDE, IDM_UNHIDE, IDM_AL, IDM_CMDAS, IDM_CODES, IDM_LANG_AUTO, IDM_LANG_RU, IDM_LANG_EN,
     IDM_ST_DISABLED, IDM_ST_NEVER, IDM_ST_LOCKED,
     BTN_REFRESH = 201, BTN_NEW = 202, BTN_FORCE_EN = 203, BTN_SNAP = 210,      // BTN_SNAP + i
-    TIMER_SAVE = 1
+    TIMER_SAVE = 1, TIMER_UILANG = 2
 };
 static const wchar_t* kSec = L"main";
+
+// Способ Force EN: 1 — временная подмена языка пользователя в HKCU, 2 — хук в процесс оснастки,
+// 3 — оба сразу (по умолчанию). Меняется в [ui] force_en_mode рядом с exe.
+static int ForceMode() {
+    const int v = IniGetInt(L"ui", L"force_en_mode", 3);
+    return (v >= 1 && v <= 3) ? v : 3;
+}
+static const UINT kUiLangHoldMs = 10000;   // сколько держим en-US в HKCU после запуска
 
 static std::wstring Join(const std::vector<std::wstring>& v, const wchar_t* sep) {
     std::wstring r;
@@ -507,34 +516,40 @@ static void RunSnap(const Snap& sn) {
     }
     // explorer капризен к кавычкам в глаголах shell:::, пути с пробелами ими защищаем
     std::wstring cmd = L"\"" + exe + L"\"" + ((verb || raw) ? L" " + target : L" \"" + full + L"\"");
-    // Force EN: язык заявляется дочернему процессу до старта его основного потока
+    // Окно проводника при обычном запуске создаёт уже работающий shell-процесс; /separate просит
+    // отдельный процесс только под это окно — он стартует уже с нужным языком.
+    if (g_forceEn && injectable && (startup || verb) && lstrcmpiW(host, L"explorer.exe") == 0)
+        cmd = L"\"" + exe + L"\" \"/separate," + target + L"\"";
+    // Force EN: способ 1 — язык пользователя в HKCU на время старта процессов; способ 2 — хук
+    bool regOk = false;
     if (g_forceEn && injectable) {
-        // Пробуем всегда, не глядя на .mui хоста: английский может остаться в ресурсах самого
-        // модуля, а оснастку переводят .mui её снап-инов (lusrmgr.dll.mui и т.п.), которые мы
-        // перечислять не берёмся. Решение принимает загрузчик MUI внутри дочернего процесса,
-        // а проверка ресурсов осталась только как объяснение в окне диагностики.
-        const LangProbe pr = ProbeEn(dir, host);
-        // Окно проводника при обычном запуске создаёт уже работающий shell-процесс, и
-        // заявить язык постфактум ему нельзя. /separate просит отдельный процесс только
-        // под это окно — внедряемся в него, оболочка пользователя не трогается.
-        std::wstring fcmd = cmd;
-        if ((startup || verb) && lstrcmpiW(host, L"explorer.exe") == 0)
-            fcmd = L"\"" + exe + L"\" \"/separate," + target + L"\"";
-        const ForcedLaunch r = RunForcedLang(exe, fcmd, dir, L"en-US");
-        if (!r.launched) {
-            MessageBoxW(g_wnd, Fmt(S_SNAP_FAIL, sn.label, (unsigned long)r.err,
-                                   NetErrText(r.err).c_str()).c_str(), Tr(S_ERR_TITLE), MB_ICONERROR);
+        const int mode = ForceMode();
+        if ((mode & 1) != 0) {
+            DWORD rerr = 0;
+            regOk = UiLangOverride(L"en-US", rerr);
+            if (regOk) SetTimer(g_wnd, TIMER_UILANG, kUiLangHoldMs, nullptr);   // повтор — продлевает
+            else SetWindowTextW(g_status, Fmt(S_SNAP_REG_FAIL, (unsigned long)rerr).c_str());
+        }
+        if ((mode & 2) != 0) {
+            // Пробуем всегда, не глядя на .mui хоста: решение принимает загрузчик MUI в дочернем процессе.
+            const LangProbe pr = ProbeEn(dir, host);
+            const ForcedLaunch r = RunForcedLang(exe, cmd, dir, L"en-US");
+            if (!r.launched) {
+                MessageBoxW(g_wnd, Fmt(S_SNAP_FAIL, sn.label, (unsigned long)r.err,
+                                       NetErrText(r.err).c_str()).c_str(), Tr(S_ERR_TITLE), MB_ICONERROR);
+                return;
+            }
+            const bool good = r.applied || regOk;
+            SetWindowTextW(g_status,
+                           good ? Fmt(S_SNAP_EN_OK, sn.label).c_str()
+                                : Fmt(S_SNAP_EN_FAIL, r.stage ? r.stage : L"?", (unsigned long)r.err).c_str());
+            if (!good) ForceEnTalk(pr, exe, host, &r, false);
+            // explorer сразу выходит (отдал окно отдельному процессу) — это норма; остальным ненулевой код — тревога
+            if (r.exited && r.exitCode != 0 && lstrcmpiW(host, L"explorer.exe") != 0)
+                MessageBoxW(g_wnd, Fmt(S_SNAP_DIED, sn.label, (unsigned long)r.exitCode, exe.c_str()).c_str(),
+                            Tr(S_ERR_TITLE), MB_ICONWARNING);
             return;
         }
-        SetWindowTextW(g_status,
-                       r.applied ? Fmt(S_SNAP_EN_OK, sn.label).c_str()
-                                 : Fmt(S_SNAP_EN_FAIL, r.stage ? r.stage : L"?", (unsigned long)r.err).c_str());
-        if (!r.applied) ForceEnTalk(pr, exe, host, &r, false);
-        // explorer /separate вправе сразу завершиться с кодом 0 (передал окно и вышел); остальное — тревога
-        if (r.exited && (r.exitCode != 0 || lstrcmpiW(host, L"explorer.exe") != 0))
-            MessageBoxW(g_wnd, Fmt(S_SNAP_DIED, sn.label, (unsigned long)r.exitCode, exe.c_str()).c_str(),
-                        Tr(S_ERR_TITLE), MB_ICONWARNING);
-        return;
     }
     STARTUPINFOW si = {};
     si.cb = sizeof(si);
@@ -549,6 +564,7 @@ static void RunSnap(const Snap& sn) {
     }
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
+    if (regOk) SetWindowTextW(g_status, Fmt(S_SNAP_EN_OK, sn.label).c_str());
 }
 
 // строка под курсором/выбранная — с учётом сортировки списка
@@ -880,6 +896,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_TIMER:
         if (wp == TIMER_SAVE) { KillTimer(h, TIMER_SAVE); SaveMain(); }
+        if (wp == TIMER_UILANG) { KillTimer(h, TIMER_UILANG); UiLangRestore(); }
         return 0;
     case WM_INITMENU: {
         // те же отметки, что в контекстном меню: что уже включено у выбранной учётки
@@ -998,6 +1015,8 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         if (g_cc && (int)wp == g_cc->serial) { ApplyCreated(); ReleaseCreated(g_cc); g_cc = nullptr; }
         return 0;
     case WM_DESTROY:
+        KillTimer(h, TIMER_UILANG);
+        UiLangRestore();
         KillTimer(h, TIMER_SAVE);
         SaveMain();
         if (g_cc) { InterlockedExchange(&g_cc->cancel, 1); ReleaseCreated(g_cc); g_cc = nullptr; }
@@ -1008,6 +1027,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
 }
 
 int WINAPI WinMain(HINSTANCE hi, HINSTANCE, LPSTR, int show) {
+    UiLangRecover();   // язык пользователя, не возвращённый после аварийного выхода
     const int langPref = IniGetInt(L"ui", L"lang", 0);
     g_langPref = langPref;
     SetLang(langPref == 0 ? AutoLang() : (langPref == 1 ? 1 : 2));

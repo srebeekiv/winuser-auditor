@@ -294,7 +294,7 @@
   X(TIP_SYSDM, L"System Properties — computer name, remote desktop, environment variables (sysdm.cpl)") \
   X(TIP_APPWIZ, L"Programs and Features — install and uninstall software (appwiz.cpl)") \
   X(TIP_NCPA, L"Network Connections — adapters and their settings (ncpa.cpl)") \
-  X(TIP_FORCE_EN, L"Windows snap-ins will start with an English user interface: the process is created suspended, gets SetProcessPreferredUILanguages=en-US and only then runs. English (en-US) language resources must be installed. While the option is on, Explorer windows open in their own process (/separate), so their context menus are English too; built-in group names in this program are shown in English as well (Администраторы -> Administrators), while changes still use their real names.") \
+  X(TIP_FORCE_EN, L"Windows snap-ins will start with an English interface. Method 1: for 10 seconds after the launch the user language in HKCU\\Control Panel\\Desktop\\PreferredUILanguages is switched to en-US (then restored), so new processes — including a separate Explorer, rundll32 and mmc — start in English. Method 2: a hook that calls SetProcessPreferredUILanguages=en-US is injected into the snap-in process. The method is chosen by [ui] force_en_mode (1, 2 or 3 = both, the default). en-US language resources must be installed. Built-in group names inside this program are also shown in English (Администраторы -> Administrators), but changes go out under the real names.") \
   X(SNAP_EN_RES, L"No English resources for %ls found in %ls — the snap-in will open in the system language") \
   X(SNAP_EN_OK, L"%ls: English user interface applied") \
   X(SNAP_EN_FAIL, L"Force EN did not apply (stage %ls, code %lu) — the snap-in opened in the system language") \
@@ -330,6 +330,7 @@
   X(CMD_FORGOT, L"The saved password has been deleted.") \
   X(CMD_SAVEFAIL, L"CMD was started, but the password could not be saved (code %lu)") \
   X(CMD_LOADFAIL, L"Cannot decrypt the saved password (code %lu) — type the password again.") \
-  X(SNAP_DIED, L"%ls: the process exited right after start (code 0x%08lX), no window.\r\nHost: %ls\r\nClear Force EN and try again; if the snap-in opens that way, the language hook is the cause.")
+  X(SNAP_DIED, L"%ls: the process exited right after start (code 0x%08lX), no window.\r\nHost: %ls\r\nClear Force EN and try again; if the snap-in opens that way, the language hook is the cause.") \
+  X(SNAP_REG_FAIL, L"Cannot temporarily override the user language in HKCU (code %lu) — the snap-in may open in the system language")
 
 #endif
