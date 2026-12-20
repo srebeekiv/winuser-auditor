@@ -312,6 +312,23 @@
   X(FL_WHY_MUI, L"No English translation of the host module: %ls") \
   X(FL_INJECT, L"The hook did not apply the language in the child process: stage %ls, code %lu (%ls)") \
   X(FL_NOTE, L"Built-in group names inside this program are still shown in English — that works without a language pack.") \
-  X(FL_TECH, L"We are: %d-bit, target: %d-bit\r\nHost: %ls\r\nHook: %ls")
+  X(FL_TECH, L"We are: %d-bit, target: %d-bit\r\nHost: %ls\r\nHook: %ls") \
+  X(CTX_CMDAS, L"CMD as this user…") \
+  X(CMD_TITLE, L"CMD as user") \
+  X(CMD_ONE, L"Select a single account") \
+  X(CMD_PWD, L"Password of %ls:") \
+  X(CMD_SAVED_YES, L"A password is saved for this account. Leave the field empty to use it, or type another one.") \
+  X(CMD_SAVED_NO, L"No saved password — type it in.") \
+  X(CMD_HINT, L"A saved password is kept in winuser-auditor.ini in encrypted form (DPAPI): it can be decrypted only under your Windows account and only on this computer. A hash will not do — signing in needs the password itself.") \
+  X(CMD_REMEMBER, L"Remember the password") \
+  X(CMD_RUN, L"Run") \
+  X(CMD_FORGET, L"Delete password") \
+  X(CMD_CANCEL, L"Cancel") \
+  X(CMD_NOPWD, L"Enter the password.") \
+  X(CMD_FAIL, L"Cannot start CMD: %ls (code %lu)") \
+  X(CMD_STARTED, L"CMD started as %ls") \
+  X(CMD_FORGOT, L"The saved password has been deleted.") \
+  X(CMD_SAVEFAIL, L"CMD was started, but the password could not be saved (code %lu)") \
+  X(CMD_LOADFAIL, L"Cannot decrypt the saved password (code %lu) — type the password again.")
 
 #endif

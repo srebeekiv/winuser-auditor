@@ -16,6 +16,17 @@ int IniGetInt(const wchar_t* section, const wchar_t* key, int def) {
     return (int)GetPrivateProfileIntW(section, key, (UINT)def, IniPath().c_str());
 }
 
+std::wstring IniGetStr(const wchar_t* section, const wchar_t* key) {
+    std::wstring buf(8192, L'\0');
+    DWORD n = GetPrivateProfileStringW(section, key, L"", &buf[0], (DWORD)buf.size(), IniPath().c_str());
+    buf.resize(n);
+    return buf;
+}
+
+bool IniSetStr(const wchar_t* section, const wchar_t* key, const wchar_t* value) {
+    return WritePrivateProfileStringW(section, key, value, IniPath().c_str()) != FALSE;
+}
+
 bool RectVisible(const RECT& r) {
     return MonitorFromRect(&r, MONITOR_DEFAULTTONULL) != nullptr;
 }

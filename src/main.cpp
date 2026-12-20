@@ -21,6 +21,7 @@
 #include "apply.h"
 #include "patch.h"
 #include "forcelang.h"
+#include "runas.h"
 #include "res.h"
 #include "wellknown.h"
 
@@ -66,6 +67,10 @@ static const wchar_t kWindowTitle[] = L"Winuser-Auditor";
 // работающем процессе explorer.
 struct Snap {
     const wchar_t* label; const wchar_t* target; const wchar_t* host; BOOL lang; StrId tip; HWND btn;
+    // Запуск при включённой Force EN: control.exe отдаёт .cpl дальше (окно строит уже работающий
+    // explorer или другой процесс), и хук в control.exe до окна не доходит. Поэтому для .cpl при
+    // Force EN хост и цель подменяются на те, чьё окно живёт в процессе, куда мы внедряемся.
+    const wchar_t* altHost; const wchar_t* altTarget;
 };
 // «Все элементы панели управления» одним списком, без категории — тот же способ, что и в
 // ярлыках из документации: глагол shell:::{21EC2020-3AEA-1069-A2DD-08002B30309D}.
@@ -74,9 +79,9 @@ static Snap g_snaps[] = {
     {L"gpedit.msc",      L"gpedit.msc",      L"mmc.exe",     TRUE,  S_TIP_GPEDIT,    nullptr},
     {L"compmgmt.msc",    L"compmgmt.msc",    L"mmc.exe",     TRUE,  S_TIP_COMPMGMT,  nullptr},
     {L"secpol.msc",      L"secpol.msc",      L"mmc.exe",     TRUE,  S_TIP_SECPOL,    nullptr},
-    {L"sysdm.cpl",       L"sysdm.cpl",       L"control.exe", TRUE,  S_TIP_SYSDM,     nullptr},
-    {L"appwiz.cpl",      L"appwiz.cpl",      L"control.exe", TRUE,  S_TIP_APPWIZ,    nullptr},
-    {L"ncpa.cpl",        L"ncpa.cpl",        L"control.exe", TRUE,  S_TIP_NCPA,      nullptr},
+    {L"sysdm.cpl",       L"sysdm.cpl",       L"control.exe", TRUE,  S_TIP_SYSDM,     nullptr, L"rundll32.exe", L"shell32.dll,Control_RunDLL sysdm.cpl"},
+    {L"appwiz.cpl",      L"appwiz.cpl",      L"control.exe", TRUE,  S_TIP_APPWIZ,    nullptr, L"explorer.exe", L"shell:::{7b81be6a-ce2b-4676-a29e-eb907a5126c0}"},
+    {L"ncpa.cpl",        L"ncpa.cpl",        L"control.exe", TRUE,  S_TIP_NCPA,      nullptr, L"explorer.exe", L"shell:::{7007ACC7-3202-11D1-AAD2-00805FC1270E}"},
     {L"FireWall",        L"wf.msc",          L"mmc.exe",     TRUE,  S_TIP_WF,        nullptr},
     {L"Control panel",   kCpAllItems,        L"explorer.exe", TRUE,  S_TIP_CP,        nullptr},
     {L"AStart",          L"@startup",        L"explorer.exe", TRUE,  S_TIP_ASTART,    nullptr},
@@ -92,7 +97,7 @@ static bool g_sortAsc = true;
 
 enum {
     IDM_REFRESH = 101, IDM_EXIT, IDM_ABOUT, IDM_DETAILS, IDM_PROPS, IDM_NEW, IDM_DELETE,
-    IDM_HIDE, IDM_UNHIDE, IDM_AL, IDM_CODES, IDM_LANG_AUTO, IDM_LANG_RU, IDM_LANG_EN,
+    IDM_HIDE, IDM_UNHIDE, IDM_AL, IDM_CMDAS, IDM_CODES, IDM_LANG_AUTO, IDM_LANG_RU, IDM_LANG_EN,
     IDM_ST_DISABLED, IDM_ST_NEVER, IDM_ST_LOCKED,
     BTN_REFRESH = 201, BTN_NEW = 202, BTN_FORCE_EN = 203, BTN_SNAP = 210,      // BTN_SNAP + i
     TIMER_SAVE = 1
@@ -472,7 +477,10 @@ static std::wstring HostPath(const std::wstring& dir, const wchar_t* host) {
 
 // Оснастка — отдельный процесс; её отсутствие (Home-редакции) не должно ронять программу
 static void RunSnap(const Snap& sn) {
-    std::wstring target = sn.target;
+    const bool alt = g_forceEn && sn.altHost != nullptr;
+    const wchar_t* host = alt ? sn.altHost : sn.host;
+    std::wstring target = alt ? sn.altTarget : sn.target;
+    const bool raw = lstrcmpiW(host, L"rundll32.exe") == 0;   // target — готовые аргументы, не файл
     const bool verb = target.compare(0, 9, L"shell:::{") == 0;
     const bool startup = target == L"@startup" || target == L"@commonstartup";
     if (startup) {
@@ -486,31 +494,31 @@ static void RunSnap(const Snap& sn) {
     }
     const bool injectable = sn.lang != FALSE;
     const std::wstring dir = (g_forceEn && injectable) ? SysDirSame() : SysDir();
-    std::wstring exe = HostPath(dir, sn.host), full = (verb || startup) ? target : dir + target;
+    std::wstring exe = HostPath(dir, host), full = (verb || startup || raw) ? target : dir + target;
     if (GetFileAttributesW(exe.c_str()) == INVALID_FILE_ATTRIBUTES) {
         MessageBoxW(g_wnd, Fmt(S_SNAP_MISSING_HOST, exe.c_str(), sn.label).c_str(),
                     Tr(S_ERR_TITLE), MB_ICONERROR);
         return;
     }
-    if (!verb && GetFileAttributesW(full.c_str()) == INVALID_FILE_ATTRIBUTES) {
+    if (!verb && !raw && GetFileAttributesW(full.c_str()) == INVALID_FILE_ATTRIBUTES) {
         MessageBoxW(g_wnd, Fmt(S_SNAP_MISSING, sn.label, full.c_str()).c_str(),
                     Tr(S_ERR_TITLE), MB_ICONERROR);
         return;
     }
     // explorer капризен к кавычкам в глаголах shell:::, пути с пробелами ими защищаем
-    std::wstring cmd = L"\"" + exe + L"\"" + (verb ? L" " + target : L" \"" + full + L"\"");
+    std::wstring cmd = L"\"" + exe + L"\"" + ((verb || raw) ? L" " + target : L" \"" + full + L"\"");
     // Force EN: язык заявляется дочернему процессу до старта его основного потока
     if (g_forceEn && injectable) {
         // Пробуем всегда, не глядя на .mui хоста: английский может остаться в ресурсах самого
         // модуля, а оснастку переводят .mui её снап-инов (lusrmgr.dll.mui и т.п.), которые мы
         // перечислять не берёмся. Решение принимает загрузчик MUI внутри дочернего процесса,
         // а проверка ресурсов осталась только как объяснение в окне диагностики.
-        const LangProbe pr = ProbeEn(dir, sn.host);
+        const LangProbe pr = ProbeEn(dir, host);
         // Окно проводника при обычном запуске создаёт уже работающий shell-процесс, и
         // заявить язык постфактум ему нельзя. /separate просит отдельный процесс только
         // под это окно — внедряемся в него, оболочка пользователя не трогается.
         std::wstring fcmd = cmd;
-        if ((startup || verb) && lstrcmpiW(sn.host, L"explorer.exe") == 0)
+        if ((startup || verb) && lstrcmpiW(host, L"explorer.exe") == 0)
             fcmd = L"\"" + exe + L"\" \"/separate," + target + L"\"";
         const ForcedLaunch r = RunForcedLang(exe, fcmd, dir, L"en-US");
         if (!r.launched) {
@@ -521,7 +529,7 @@ static void RunSnap(const Snap& sn) {
         SetWindowTextW(g_status,
                        r.applied ? Fmt(S_SNAP_EN_OK, sn.label).c_str()
                                  : Fmt(S_SNAP_EN_FAIL, r.stage ? r.stage : L"?", (unsigned long)r.err).c_str());
-        if (!r.applied) ForceEnTalk(pr, exe, sn.host, &r, false);
+        if (!r.applied) ForceEnTalk(pr, exe, host, &r, false);
         return;
     }
     STARTUPINFOW si = {};
@@ -589,6 +597,17 @@ static void AutoLogonForSelection() {
     int ri = 0;
     if (!SelectedRow(ri)) { SetWindowTextW(g_status, Tr(S_NO_SELECTION)); return; }
     if (OpenAutoLogon(g_wnd, g_rows[ri].u.name)) Refresh();
+}
+
+// «CMD от имени этого»: пароль спрашивает собственный диалог (его можно запомнить — DPAPI)
+static void CmdAsForSelection() {
+    if (SelectedRows().size() > 1) { SetWindowTextW(g_status, Tr(S_CMD_ONE)); return; }
+    int ri = 0;
+    if (!SelectedRow(ri)) { SetWindowTextW(g_status, Tr(S_NO_SELECTION)); return; }
+    const std::wstring user = g_rows[ri].u.name;
+    // настоящий System32: путь уходит службе вторичного входа, у неё WOW64-перенаправления нет
+    if (OpenRunAsCmd(g_wnd, user, WinDir() + L"System32\\"))
+        SetWindowTextW(g_status, Fmt(S_CMD_STARTED, user.c_str()).c_str());
 }
 
 static void DeleteSelected() {
@@ -690,6 +709,7 @@ static void MenuStateChecks(HMENU m, const Row& r, bool single) {
     CheckMenuItem(m, IDM_HIDE, MF_BYCOMMAND | (hid ? MF_CHECKED : MF_UNCHECKED));
     const bool al = !g_autoUser.empty() && !_wcsicmp(g_autoUser.c_str(), r.u.name.c_str());
     CheckMenuItem(m, IDM_AL, MF_BYCOMMAND | (al ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuItem(m, IDM_CMDAS, MF_BYCOMMAND | (RunAsHasSaved(r.u.name) ? MF_CHECKED : MF_UNCHECKED));
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(m, MF_STRING | MF_GRAYED, IDM_ST_DISABLED, Tr(S_CTX_ST_DISABLED));
     AppendMenuW(m, MF_STRING | MF_GRAYED, IDM_ST_NEVER, Tr(S_CTX_ST_NEVER));
@@ -719,6 +739,7 @@ static void ShowContextMenu(POINT ptScreen) {
         AppendMenuW(m, MF_STRING, IDM_UNHIDE,
                     Fmt(single ? S_CTX_UNHIDE : S_CTX_UNHIDE_N, n).c_str());
         AppendMenuW(m, MF_STRING, IDM_AL, Tr(S_CTX_AL));
+        AppendMenuW(m, single ? MF_STRING : MF_STRING | MF_GRAYED, IDM_CMDAS, Tr(S_CTX_CMDAS));
         AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
         MenuStateChecks(m, r, single);   // галочки состояния — по одной выбранной учётке
         UINT delFlags = single ? MF_STRING : MF_STRING | MF_GRAYED;
@@ -860,7 +881,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         // те же отметки, что в контекстном меню: что уже включено у выбранной учётки
         int ri = 0;
         HMENU mnu = GetMenu(h);
-        bool hid = false, al = false;
+        bool hid = false, al = false, pw = false;
         UINT flags = 0;
         if (SelectedRow(ri) && SelectedRows().size() == 1) {
             const Row& r = g_rows[ri];
@@ -868,9 +889,11 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                 if (!_wcsicmp(g_hidden[k].c_str(), r.u.name.c_str())) { hid = true; break; }
             al = !g_autoUser.empty() && !_wcsicmp(g_autoUser.c_str(), r.u.name.c_str());
             flags = r.u.flags;
+            pw = RunAsHasSaved(r.u.name);
         }
         CheckMenuItem(mnu, IDM_HIDE, MF_BYCOMMAND | (hid ? MF_CHECKED : MF_UNCHECKED));
         CheckMenuItem(mnu, IDM_AL, MF_BYCOMMAND | (al ? MF_CHECKED : MF_UNCHECKED));
+        CheckMenuItem(mnu, IDM_CMDAS, MF_BYCOMMAND | (pw ? MF_CHECKED : MF_UNCHECKED));
         CheckMenuItem(mnu, IDM_ST_DISABLED,
                       MF_BYCOMMAND | ((flags & UF_ACCOUNTDISABLE) ? MF_CHECKED : MF_UNCHECKED));
         CheckMenuItem(mnu, IDM_ST_NEVER,
@@ -936,6 +959,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         case IDM_HIDE: SetHiddenForSelection(true); break;
         case IDM_UNHIDE: SetHiddenForSelection(false); break;
         case IDM_AL: AutoLogonForSelection(); break;
+        case IDM_CMDAS: CmdAsForSelection(); break;
         case IDM_CODES: MessageBoxW(h, FailureGlossary().c_str(), Tr(S_FAIL_TITLE), MB_OK | MB_ICONINFORMATION); break;
         case IDM_LANG_AUTO: ChangeLang(0); break;
         case IDM_LANG_RU: ChangeLang(1); break;
@@ -1017,6 +1041,7 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE, LPSTR, int show) {
     AppendMenuW(mu, MF_STRING, IDM_HIDE, Tr(S_CTX_HIDE));
     AppendMenuW(mu, MF_STRING, IDM_UNHIDE, Tr(S_CTX_UNHIDE));
     AppendMenuW(mu, MF_STRING, IDM_AL, Tr(S_MENU_AL));
+    AppendMenuW(mu, MF_STRING, IDM_CMDAS, Tr(S_CTX_CMDAS));
     AppendMenuW(mu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(mu, MF_STRING | MF_GRAYED, IDM_ST_DISABLED, Tr(S_CTX_ST_DISABLED));
     AppendMenuW(mu, MF_STRING | MF_GRAYED, IDM_ST_NEVER, Tr(S_CTX_ST_NEVER));

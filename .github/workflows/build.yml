@@ -30,7 +30,7 @@ jobs:
       - name: Проверка зависимостей (только системные DLL)
         run: |
           # список системных DLL, которые мы сознательно используем (все есть в Vista/Server 2008)
-          allowed="advapi32.dll comctl32.dll gdi32.dll kernel32.dll msvcrt.dll netapi32.dll shell32.dll user32.dll wevtapi.dll wtsapi32.dll"
+          allowed="advapi32.dll comctl32.dll crypt32.dll gdi32.dll kernel32.dll msvcrt.dll netapi32.dll shell32.dll user32.dll wevtapi.dll wtsapi32.dll"
           for f in build/*.exe; do
             echo "== $f"
             if [ "$f" = "build/winuser-auditor-x64.exe" ]; then OD=x86_64-w64-mingw32-objdump; else OD=i686-w64-mingw32-objdump; fi
