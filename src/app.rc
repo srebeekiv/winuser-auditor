@@ -9,8 +9,8 @@ IDI_APPICON ICON "app.ico"
 102 RCDATA "build/langhook-x64.dll"
 
 VS_VERSION_INFO VERSIONINFO
-FILEVERSION 0,9,7,0
-PRODUCTVERSION 0,9,7,0
+FILEVERSION 0,9,8,0
+PRODUCTVERSION 0,9,8,0
 FILEOS VOS_NT_WINDOWS32
 FILETYPE VFT_APP
 BEGIN
@@ -20,8 +20,8 @@ BEGIN
     BEGIN
       VALUE "FileDescription", "WinUser Auditor"
       VALUE "ProductName", "WinUser Auditor"
-      VALUE "FileVersion", "0.9.7.0"
-      VALUE "ProductVersion", "0.9.7"
+      VALUE "FileVersion", "0.9.8.0"
+      VALUE "ProductVersion", "0.9.8"
       VALUE "OriginalFilename", "winuser-auditor.exe"
     END
   END

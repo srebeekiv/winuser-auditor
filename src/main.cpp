@@ -519,7 +519,7 @@ static void RunSnap(const Snap& sn) {
     // Окно проводника при обычном запуске создаёт уже работающий shell-процесс; /separate просит
     // отдельный процесс только под это окно — он стартует уже с нужным языком.
     if (g_forceEn && injectable && (startup || verb) && lstrcmpiW(host, L"explorer.exe") == 0)
-        cmd = L"\"" + exe + L"\" \"/separate," + target + L"\"";
+        cmd = L"\"" + exe + L"\" /separate," + (verb ? target : L"\"" + target + L"\"");
     // Force EN: способ 1 — язык пользователя в HKCU на время старта процессов; способ 2 — хук
     bool regOk = false;
     if (g_forceEn && injectable) {
@@ -544,8 +544,9 @@ static void RunSnap(const Snap& sn) {
                            good ? Fmt(S_SNAP_EN_OK, sn.label).c_str()
                                 : Fmt(S_SNAP_EN_FAIL, r.stage ? r.stage : L"?", (unsigned long)r.err).c_str());
             if (!good) ForceEnTalk(pr, exe, host, &r, false);
-            // explorer сразу выходит (отдал окно отдельному процессу) — это норма; остальным ненулевой код — тревога
-            if (r.exited && r.exitCode != 0 && lstrcmpiW(host, L"explorer.exe") != 0)
+            // explorer, control и rundll32 сразу выходят (отдали окно другому процессу) — это норма;
+            // mmc должен остаться жить, его быстрый выход с ненулевым кодом — тревога
+            if (r.exited && r.exitCode != 0 && lstrcmpiW(host, L"mmc.exe") == 0)
                 MessageBoxW(g_wnd, Fmt(S_SNAP_DIED, sn.label, (unsigned long)r.exitCode, exe.c_str()).c_str(),
                             Tr(S_ERR_TITLE), MB_ICONWARNING);
             return;
