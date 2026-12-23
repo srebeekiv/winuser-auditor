@@ -38,6 +38,61 @@ static bool FromHex(const std::wstring& s, std::vector<BYTE>& out) {
     return true;
 }
 
+// ---------- однократный автозапуск: вернуть язык при следующем входе ----------
+// Защита от обесточивания и убитого процесса: пока подмена действует, в HKCU\...\RunOnce лежит
+// команда reg.exe, которая при следующем входе пользователя вернёт прежнее значение (или удалит
+// наше). reg.exe — системная утилита без UAC, наш exe требует прав администратора и в RunOnce
+// не годится. Запись удаляется вместе с подменой.
+static const wchar_t* kRunOnceKey = L"Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce";
+static const wchar_t* kRunOnceName = L"WinUserAuditorRestoreLang";
+
+static void RunOnceRemove() {
+    HKEY k = nullptr;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, kRunOnceKey, 0, KEY_SET_VALUE, &k) != ERROR_SUCCESS) return;
+    RegDeleteValueW(k, kRunOnceName);
+    RegCloseKey(k);
+}
+
+static bool RunOnceAdd(bool had, DWORD type, const std::vector<BYTE>& data) {
+    wchar_t wd[MAX_PATH];
+    const UINT n = GetWindowsDirectoryW(wd, MAX_PATH);
+    if (n == 0 || n >= MAX_PATH) return false;
+    // настоящий путь: команду выполнит сам Windows, перенаправления WOW64 там нет
+    const std::wstring reg = L"\"" + std::wstring(wd, n) + L"\\System32\\reg.exe\"";
+    const std::wstring key = L"\"HKCU\\Control Panel\\Desktop\"";
+    std::wstring cmd;
+    if (!had) {
+        cmd = reg + L" delete " + key + L" /v PreferredUILanguages /f";
+    } else if (type == REG_MULTI_SZ || type == REG_SZ) {
+        std::vector<std::wstring> tags;
+        std::wstring cur;
+        const wchar_t* p = reinterpret_cast<const wchar_t*>(data.empty() ? nullptr : &data[0]);
+        const size_t cnt = data.size() / sizeof(wchar_t);
+        for (size_t i = 0; i < cnt; ++i) {
+            if (p[i]) cur += p[i];
+            else { if (!cur.empty()) tags.push_back(cur); cur.clear(); if (type == REG_SZ) break; }
+        }
+        if (!cur.empty()) tags.push_back(cur);
+        std::wstring joined;
+        for (size_t i = 0; i < tags.size(); ++i) {
+            if (i && type == REG_MULTI_SZ) joined += L"\\0";   // разделитель списка в reg.exe
+            joined += tags[i];
+            if (type == REG_SZ) break;
+        }
+        cmd = reg + L" add " + key + L" /v PreferredUILanguages /t " + (type == REG_SZ ? L"REG_SZ" : L"REG_MULTI_SZ") +
+              L" /d \"" + joined + L"\" /f";
+    } else {
+        return false;   // нестандартный тип значения: надёжно записать его командой нельзя
+    }
+    HKEY k = nullptr;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, kRunOnceKey, 0, nullptr, 0, KEY_SET_VALUE, nullptr, &k, nullptr) != ERROR_SUCCESS)
+        return false;
+    const LONG r = RegSetValueExW(k, kRunOnceName, 0, REG_SZ, reinterpret_cast<const BYTE*>(cmd.c_str()),
+                                  (DWORD)((cmd.size() + 1) * sizeof(wchar_t)));
+    RegCloseKey(k);
+    return r == ERROR_SUCCESS;
+}
+
 static void ClearMarker() {
     IniSetStr(kSec, L"pending", nullptr);
     IniSetStr(kSec, L"prev_exists", nullptr);
@@ -79,6 +134,7 @@ bool UiLangOverride(const wchar_t* lang, DWORD& err) {
     IniSetStr(kSec, L"prev_type", std::to_wstring((unsigned long)g_type).c_str());
     IniSetStr(kSec, L"prev_hex", ToHex(prev).c_str());
     IniSetStr(kSec, L"pending", L"1");
+    RunOnceAdd(had, g_type, prev);   // до самой подмены: если питание пропадёт после неё, вход вернёт язык
 
     std::wstring v = lang;
     v += L'\0';
@@ -86,14 +142,17 @@ bool UiLangOverride(const wchar_t* lang, DWORD& err) {
     r = RegSetValueExW(k, kVal, 0, REG_MULTI_SZ, reinterpret_cast<const BYTE*>(v.c_str()),
                        (DWORD)(v.size() * sizeof(wchar_t)));
     RegCloseKey(k);
-    if (r != ERROR_SUCCESS) { ClearMarker(); err = (DWORD)r; return false; }
+    if (r != ERROR_SUCCESS) { RunOnceRemove(); ClearMarker(); err = (DWORD)r; return false; }
     g_pending = true;
     return true;
 }
 
+bool UiLangActive() { return g_pending; }
+
 void UiLangRestore() {
-    if (!g_pending) return;
+    if (!g_pending) { RunOnceRemove(); return; }
     WriteBack(g_had, g_type, g_prev);
+    RunOnceRemove();
     g_pending = false;
     g_prev.clear();
     ClearMarker();
@@ -106,5 +165,6 @@ void UiLangRecover() {
     const DWORD type = (DWORD)IniGetInt(kSec, L"prev_type", (int)REG_MULTI_SZ);
     if (had && !FromHex(IniGetStr(kSec, L"prev_hex"), data)) { ClearMarker(); return; }
     WriteBack(had, type, data);
+    RunOnceRemove();
     ClearMarker();
 }

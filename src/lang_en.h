@@ -331,6 +331,13 @@
   X(CMD_SAVEFAIL, L"CMD was started, but the password could not be saved (code %lu)") \
   X(CMD_LOADFAIL, L"Cannot decrypt the saved password (code %lu) — type the password again.") \
   X(SNAP_DIED, L"%ls: the process exited right after start (code 0x%08lX), no window.\r\nHost: %ls\r\nClear Force EN and try again; if the snap-in opens that way, the language hook is the cause.") \
-  X(SNAP_REG_FAIL, L"Cannot temporarily override the user language in HKCU (code %lu) — the snap-in may open in the system language")
+  X(SNAP_REG_FAIL, L"Cannot temporarily override the user language in HKCU (code %lu) — the snap-in may open in the system language") \
+  X(BTN_RESTORE_LANG, L"Restore language") \
+  X(TIP_CMD, L"Command prompt as administrator. With Force EN the user language in HKCU is held at en-US while this window is open, so the tools inside (ipconfig, netsh, sc ...) print English text. The language is restored when the CMD window is closed, when the program exits, with the Restore language button and, if the program ended abnormally, at the next Windows sign-in (RunOnce). While the window is open, other programs the user starts also start in English.") \
+  X(TIP_RESTORE_LANG, L"Restore the user's previous UI language right now (HKCU\\Control Panel\\Desktop\\PreferredUILanguages) and remove the RunOnce entry. Open CMD windows stay, but new commands in them use the system language again.") \
+  X(CMD_EN_STARTED, L"CMD started: en-US is held while the window is open") \
+  X(CMD_PLAIN_STARTED, L"CMD started") \
+  X(LANG_RESTORED, L"The user language has been restored") \
+  X(LANG_NOTHING, L"The language is not overridden — nothing to restore")
 
 #endif

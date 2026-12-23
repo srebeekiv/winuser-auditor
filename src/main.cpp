@@ -86,9 +86,15 @@ static Snap g_snaps[] = {
     {L"FireWall",        L"wf.msc",          L"mmc.exe",     TRUE,  S_TIP_WF,        nullptr},
     {L"Control panel",   kCpAllItems,        L"explorer.exe", TRUE,  S_TIP_CP,        nullptr},
     {L"AStart",          L"@startup",        L"explorer.exe", TRUE,  S_TIP_ASTART,    nullptr},
-    {L"AStart - all",    L"@commonstartup",  L"explorer.exe", TRUE,  S_TIP_ASTART_ALL, nullptr}
+    {L"AStart - all",    L"@commonstartup",  L"explorer.exe", TRUE,  S_TIP_ASTART_ALL, nullptr},
+    {L"CMD",             L"@cmd",            L"cmd.exe",     FALSE, S_TIP_CMD,        nullptr},
+    {L"",                L"@restorelang",    L"",            FALSE, S_TIP_RESTORE_LANG, nullptr}   // подпись — SnapLabel()
 };
 static const int kSnapCount = int(sizeof(g_snaps) / sizeof(g_snaps[0]));
+// подпись кнопки; у «Вернуть язык» она переводимая, у остальных — имя утилиты
+static const wchar_t* SnapLabel(const Snap& s) {
+    return lstrcmpW(s.target, L"@restorelang") == 0 ? Tr(S_BTN_RESTORE_LANG) : s.label;
+}
 static std::vector<Row> g_rows;
 static std::vector<std::wstring> g_hidden;   // имена с UserList = 0 (читаем один раз на обновление)
 static std::wstring g_autoUser;              // учётная запись автологона, пусто = выключен
@@ -101,7 +107,7 @@ enum {
     IDM_HIDE, IDM_UNHIDE, IDM_AL, IDM_CMDAS, IDM_CODES, IDM_LANG_AUTO, IDM_LANG_RU, IDM_LANG_EN,
     IDM_ST_DISABLED, IDM_ST_NEVER, IDM_ST_LOCKED,
     BTN_REFRESH = 201, BTN_NEW = 202, BTN_FORCE_EN = 203, BTN_SNAP = 210,      // BTN_SNAP + i
-    TIMER_SAVE = 1, TIMER_UILANG = 2
+    TIMER_SAVE = 1, TIMER_UILANG = 2, TIMER_CMDWATCH = 3
 };
 static const wchar_t* kSec = L"main";
 
@@ -372,7 +378,7 @@ static int BarWidth() {
     int pad = 6, w = pad;
     w += TextPx(Tr(S_BTN_REFRESH)) + 24 + pad;
     w += TextPx(Tr(S_BTN_NEW)) + 24 + pad * 2;
-    for (int i = 0; i < kSnapCount; ++i) w += TextPx(g_snaps[i].label) + 24 + pad;
+    for (int i = 0; i < kSnapCount; ++i) w += TextPx(SnapLabel(g_snaps[i])) + 24 + pad;
     w += TextPx(L"Force EN") + 30 + pad;   // галка внизу тоже часть ряда
     const int total = w + pad;
     const int half = total / 2 + 80;
@@ -485,7 +491,90 @@ static std::wstring HostPath(const std::wstring& dir, const wchar_t* host) {
 }
 
 // Оснастка — отдельный процесс; её отсутствие (Home-редакции) не должно ронять программу
+// ---- язык пользователя в HKCU: кто его держит ----
+// Держат: таймер после запуска оснастки (g_snapHold) и живые окна CMD, которые запустили мы.
+static bool g_snapHold = false;
+static std::vector<HANDLE> g_cmdProcs;
+
+static void MaybeRestoreLang() {
+    if (g_snapHold || !g_cmdProcs.empty()) return;
+    UiLangRestore();
+}
+
+static void DropCmdWatch() {
+    for (size_t i = 0; i < g_cmdProcs.size(); ++i) CloseHandle(g_cmdProcs[i]);
+    g_cmdProcs.clear();
+    KillTimer(g_wnd, TIMER_CMDWATCH);
+}
+
+static void CmdWatchTick() {
+    for (size_t i = 0; i < g_cmdProcs.size();) {
+        if (WaitForSingleObject(g_cmdProcs[i], 0) == WAIT_OBJECT_0) {
+            CloseHandle(g_cmdProcs[i]);
+            g_cmdProcs.erase(g_cmdProcs.begin() + (long)i);
+        } else {
+            ++i;
+        }
+    }
+    if (g_cmdProcs.empty()) { KillTimer(g_wnd, TIMER_CMDWATCH); MaybeRestoreLang(); }
+}
+
+// Кнопка «Вернуть язык»: сразу вернуть прежнее значение, ничего больше не держать.
+static void ForceRestoreLang() {
+    const bool was = UiLangActive();
+    KillTimer(g_wnd, TIMER_UILANG);
+    g_snapHold = false;
+    DropCmdWatch();
+    UiLangRestore();
+    SetWindowTextW(g_status, Tr(was ? S_LANG_RESTORED : S_LANG_NOTHING));
+}
+
+// Кнопка «CMD»: cmd.exe от администратора (программа уже повышена). С Force EN en-US в HKCU держится,
+// пока окно живо, — так английскими стартуют и утилиты внутри (ipconfig, netsh, sc ...).
+static void RunCmdAdmin() {
+    const std::wstring dir = SysDir();   // настоящий System32 (SysNative для 32-бит на x64)
+    const std::wstring exe = HostPath(dir, L"cmd.exe");
+    if (GetFileAttributesW(exe.c_str()) == INVALID_FILE_ATTRIBUTES) {
+        MessageBoxW(g_wnd, Fmt(S_SNAP_MISSING_HOST, exe.c_str(), L"CMD").c_str(), Tr(S_ERR_TITLE), MB_ICONERROR);
+        return;
+    }
+    bool regOk = false;
+    if (g_forceEn) {
+        DWORD rerr = 0;
+        regOk = UiLangOverride(L"en-US", rerr);
+        if (!regOk) SetWindowTextW(g_status, Fmt(S_SNAP_REG_FAIL, (unsigned long)rerr).c_str());
+    }
+    // каталог — профиль пользователя: SysNative в приглашении выглядел бы странно
+    wchar_t prof[MAX_PATH];
+    DWORD pn = GetEnvironmentVariableW(L"USERPROFILE", prof, MAX_PATH);
+    const std::wstring cwd = (pn > 0 && pn < MAX_PATH) ? std::wstring(prof, pn) : WinDir();
+    std::wstring cmd = L"\"" + exe + L"\"";
+    std::wstring title = regOk ? L"CMD (Administrator) [EN]" : L"CMD (Administrator)";
+    STARTUPINFOW si = {};
+    si.cb = sizeof(si);
+    si.lpTitle = &title[0];
+    PROCESS_INFORMATION pi = {};
+    if (!CreateProcessW(exe.c_str(), &cmd[0], nullptr, nullptr, FALSE, CREATE_NEW_CONSOLE, nullptr, cwd.c_str(), &si, &pi)) {
+        const DWORD e = GetLastError();
+        MessageBoxW(g_wnd, Fmt(S_SNAP_FAIL, L"CMD", (unsigned long)e, NetErrText(e).c_str()).c_str(),
+                    Tr(S_ERR_TITLE), MB_ICONERROR);
+        if (regOk) MaybeRestoreLang();
+        return;
+    }
+    CloseHandle(pi.hThread);
+    if (regOk) {
+        g_cmdProcs.push_back(pi.hProcess);   // следим: закрыли окно — возвращаем язык
+        SetTimer(g_wnd, TIMER_CMDWATCH, 700, nullptr);
+        SetWindowTextW(g_status, Tr(S_CMD_EN_STARTED));
+    } else {
+        CloseHandle(pi.hProcess);
+        SetWindowTextW(g_status, Tr(S_CMD_PLAIN_STARTED));
+    }
+}
+
 static void RunSnap(const Snap& sn) {
+    if (lstrcmpW(sn.target, L"@cmd") == 0) { RunCmdAdmin(); return; }
+    if (lstrcmpW(sn.target, L"@restorelang") == 0) { ForceRestoreLang(); return; }
     const bool alt = g_forceEn && sn.altHost != nullptr;
     const wchar_t* host = alt ? sn.altHost : sn.host;
     std::wstring target = alt ? sn.altTarget : sn.target;
@@ -527,7 +616,7 @@ static void RunSnap(const Snap& sn) {
         if ((mode & 1) != 0) {
             DWORD rerr = 0;
             regOk = UiLangOverride(L"en-US", rerr);
-            if (regOk) SetTimer(g_wnd, TIMER_UILANG, kUiLangHoldMs, nullptr);   // повтор — продлевает
+            if (regOk) { g_snapHold = true; SetTimer(g_wnd, TIMER_UILANG, kUiLangHoldMs, nullptr); }   // повтор — продлевает
             else SetWindowTextW(g_status, Fmt(S_SNAP_REG_FAIL, (unsigned long)rerr).c_str());
         }
         if ((mode & 2) != 0) {
@@ -835,7 +924,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         AddTip(g_btnRefresh, Tr(S_TIP_REFRESH));
         AddTip(g_btnNew, Tr(S_TIP_NEW));
         for (int i = 0; i < kSnapCount; ++i) {
-            g_snaps[i].btn = MkBtn(h, g_snaps[i].label, BTN_SNAP + i, hi);
+            g_snaps[i].btn = MkBtn(h, SnapLabel(g_snaps[i]), BTN_SNAP + i, hi);
             SendMessageW(g_snaps[i].btn, WM_SETFONT, (WPARAM)g_font, TRUE);
             AddTip(g_snaps[i].btn, Tr(g_snaps[i].tip));
         }
@@ -871,7 +960,7 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         items.push_back({ g_btnRefresh, TextPx(Tr(S_BTN_REFRESH)) + 24 });
         items.push_back({ g_btnNew, TextPx(Tr(S_BTN_NEW)) + 24 });
         x += pad;   // небольшой зазор перед оснастками
-        for (int i = 0; i < kSnapCount; ++i) items.push_back({ g_snaps[i].btn, TextPx(g_snaps[i].label) + 24 });
+        for (int i = 0; i < kSnapCount; ++i) items.push_back({ g_snaps[i].btn, TextPx(SnapLabel(g_snaps[i])) + 24 });
         items.push_back({ g_cbEn, TextPx(L"Force EN") + 30 });
         for (size_t i = 0; i < items.size(); ++i) {
             if (x > pad && x + items[i].w > rc.right - pad) { by -= bh + 2; x = pad; }
@@ -897,7 +986,8 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_TIMER:
         if (wp == TIMER_SAVE) { KillTimer(h, TIMER_SAVE); SaveMain(); }
-        if (wp == TIMER_UILANG) { KillTimer(h, TIMER_UILANG); UiLangRestore(); }
+        if (wp == TIMER_UILANG) { KillTimer(h, TIMER_UILANG); g_snapHold = false; MaybeRestoreLang(); }
+        if (wp == TIMER_CMDWATCH) CmdWatchTick();
         return 0;
     case WM_INITMENU: {
         // те же отметки, что в контекстном меню: что уже включено у выбранной учётки
@@ -1015,8 +1105,12 @@ static LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_APP_CREATED:
         if (g_cc && (int)wp == g_cc->serial) { ApplyCreated(); ReleaseCreated(g_cc); g_cc = nullptr; }
         return 0;
+    case WM_ENDSESSION:   // выход из Windows: питание не пропало, вернуть язык можно сейчас
+        if (wp) UiLangRestore();
+        return 0;
     case WM_DESTROY:
         KillTimer(h, TIMER_UILANG);
+        DropCmdWatch();
         UiLangRestore();
         KillTimer(h, TIMER_SAVE);
         SaveMain();
